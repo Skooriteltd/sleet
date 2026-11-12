@@ -1,0 +1,14 @@
+node_modules
+.vercel
+.tanstack
+.grok
+screenshots
+artifacts
+.node_modules.lock
+dist
+.output
+*.log
+.env
+.env.*
+.DS_Store
+AGENTS.md
