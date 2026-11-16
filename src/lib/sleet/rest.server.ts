@@ -33,6 +33,7 @@ import { sanitizeRules } from "./market";
 import { API_CATALOG, emptyPayload, hasScope, isKind, nativeContent, normalizePayload, sanitizeDesign, symbolPath, type CodeInput, type CodeRow, type CodeStatus, type Kind, type Scope } from "./model";
 import { clampLimit } from "./page";
 import { pressDownload } from "./print";
+import { studioPress } from "./hosts";
 import { analyticsWindow, windowLabel, type ReportWindow } from "./window";
 import { type CampaignInput } from "./campaign";
 import { renderQrPng } from "./qr-png.server";
@@ -204,8 +205,8 @@ function touchInput(body: Record<string, unknown>): TouchInput {
 
 async function pressFor(userId: string) {
   const settings = await getSettings(userId);
-  const host = settings.domainStatus === "verified" && settings.domainHost ? `https://${settings.domainHost}` : "";
-  return { host, domainStatus: settings.domainStatus, settings };
+  const press = studioPress(settings);
+  return { host: press.host, domainStatus: press.domainStatus, settings };
 }
 
 function campaignBody(body: Record<string, unknown>, existing?: CampaignRow): CampaignInput {
@@ -298,7 +299,7 @@ async function route(request: Request): Promise<Response> {
       notes: [
         "Keys are scoped. codes:write includes read. analytics:detail includes summary.",
         "Scan rows never include an IP address. Uniqueness is a keyed fingerprint. The raw address is not stored.",
-        "Dynamic symbols encode https://{verified-host}/r/{slug}. A GS1 Digital Link encodes https://{verified-host}/01/{gtin}. Claim the host and publish the TXT record before you print.",
+        "Tracked symbols encode https://{sleet-host}/r/{slug}. A verified custom hostname replaces that name. A GS1 Digital Link encodes /01/{gtin} on the same host.",
         "Send Accept: application/linkset+json on a GS1 path to read typed links. That request is not a scan.",
         "Market routing uses Accept-Language. A country comes from the edge header when one is present, otherwise from the region subtag of that language. Neither is stored.",
         "GET /api/v1/codes/{id}/analytics and GET /api/v1/campaigns/{id}/analytics are separate. Both take preset=7|30|90, or from and to as YYYY-MM-DD. The default window is 14 days.",
@@ -346,8 +347,9 @@ async function route(request: Request): Promise<Response> {
     const settings = await getSettings(auth.userId);
     return json({
       workspace_name: settings.workspaceName,
-      public_base: press.host || new URL(request.url).origin,
-      print_host: press.host || null,
+      public_base: press.host,
+      print_host: press.host,
+      platform_host: settings.platformHost,
       domain_host: settings.domainHost,
       domain_status: settings.domainStatus,
       scopes: auth.scopes,

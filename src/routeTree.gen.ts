@@ -15,6 +15,7 @@ import { Route as LoginRouteImport } from './routes/login'
 import { Route as R01SplatRouteImport } from './routes/01/$'
 import { Route as AppIndexRouteImport } from './routes/app/index'
 import { Route as AppDevelopersRouteImport } from './routes/app/developers'
+import { Route as AppPlatformRouteImport } from './routes/app/platform'
 import { Route as AppWebhooksRouteImport } from './routes/app/webhooks'
 import { Route as RSlugRouteImport } from './routes/r/$slug'
 import { Route as ShareTokenRouteImport } from './routes/share/$token'
@@ -59,6 +60,11 @@ const AppIndexRoute = AppIndexRouteImport.update({
 const AppDevelopersRoute = AppDevelopersRouteImport.update({
   id: '/developers',
   path: '/developers',
+  getParentRoute: () => AppRouteRoute,
+} as any)
+const AppPlatformRoute = AppPlatformRouteImport.update({
+  id: '/platform',
+  path: '/platform',
   getParentRoute: () => AppRouteRoute,
 } as any)
 const AppWebhooksRoute = AppWebhooksRouteImport.update({
@@ -144,6 +150,7 @@ export interface FileRoutesByFullPath {
   '/login': typeof LoginRoute
   '/01/$': typeof R01SplatRoute
   '/app/developers': typeof AppDevelopersRoute
+  '/app/platform': typeof AppPlatformRoute
   '/app/webhooks': typeof AppWebhooksRoute
   '/r/$slug': typeof RSlugRoute
   '/share/$token': typeof ShareTokenRoute
@@ -166,6 +173,7 @@ export interface FileRoutesByTo {
   '/login': typeof LoginRoute
   '/01/$': typeof R01SplatRoute
   '/app/developers': typeof AppDevelopersRoute
+  '/app/platform': typeof AppPlatformRoute
   '/app/webhooks': typeof AppWebhooksRoute
   '/r/$slug': typeof RSlugRoute
   '/share/$token': typeof ShareTokenRoute
@@ -190,6 +198,7 @@ export interface FileRoutesById {
   '/login': typeof LoginRoute
   '/01/$': typeof R01SplatRoute
   '/app/developers': typeof AppDevelopersRoute
+  '/app/platform': typeof AppPlatformRoute
   '/app/webhooks': typeof AppWebhooksRoute
   '/r/$slug': typeof RSlugRoute
   '/share/$token': typeof ShareTokenRoute
@@ -215,6 +224,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/01/$'
     | '/app/developers'
+    | '/app/platform'
     | '/app/webhooks'
     | '/r/$slug'
     | '/share/$token'
@@ -237,6 +247,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/01/$'
     | '/app/developers'
+    | '/app/platform'
     | '/app/webhooks'
     | '/r/$slug'
     | '/share/$token'
@@ -260,6 +271,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/01/$'
     | '/app/developers'
+    | '/app/platform'
     | '/app/webhooks'
     | '/r/$slug'
     | '/share/$token'
@@ -334,6 +346,13 @@ declare module '@tanstack/react-router' {
       path: '/developers'
       fullPath: '/app/developers'
       preLoaderRoute: typeof AppDevelopersRouteImport
+      parentRoute: typeof AppRouteRoute
+    }
+    '/app/platform': {
+      id: '/app/platform'
+      path: '/platform'
+      fullPath: '/app/platform'
+      preLoaderRoute: typeof AppPlatformRouteImport
       parentRoute: typeof AppRouteRoute
     }
     '/app/webhooks': {
@@ -446,6 +465,7 @@ declare module '@tanstack/react-router' {
 
 interface AppRouteRouteChildren {
   AppDevelopersRoute: typeof AppDevelopersRoute
+  AppPlatformRoute: typeof AppPlatformRoute
   AppWebhooksRoute: typeof AppWebhooksRoute
   AppIndexRoute: typeof AppIndexRoute
   AppCampaignsCampaignIdRoute: typeof AppCampaignsCampaignIdRoute
@@ -459,6 +479,7 @@ interface AppRouteRouteChildren {
 
 const AppRouteRouteChildren: AppRouteRouteChildren = {
   AppDevelopersRoute: AppDevelopersRoute,
+  AppPlatformRoute: AppPlatformRoute,
   AppWebhooksRoute: AppWebhooksRoute,
   AppIndexRoute: AppIndexRoute,
   AppCampaignsCampaignIdRoute: AppCampaignsCampaignIdRoute,

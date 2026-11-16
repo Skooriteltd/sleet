@@ -17,6 +17,7 @@ import {
   WifiFields,
 } from "@/components/studio/payload-forms";
 import { createCode, fetchCampaigns, fetchSettings, fetchTouchpoints, updateCode } from "@/lib/sleet/fns";
+import { studioPress } from "@/lib/sleet/hosts";
 import {
   KIND_LABEL,
   PALETTES,
@@ -26,7 +27,6 @@ import {
   emptyPayload,
   fromLocalInput,
   nativeContent,
-  publicPath,
   randomSlug,
   symbolPath,
   toLocalInput,
@@ -124,10 +124,11 @@ export function Composer({ initial, kind }: { initial?: CodeRow; kind?: Kind }) 
 
   const slug = input.slug.trim() || draftSlug;
   const inheritedFence = (campaigns.data ?? []).find((row) => row.id === input.campaignId && row.fenceRadiusM != null && input.fenceLat == null && input.fenceLng == null && input.fenceRadiusM == null);
-  const verified = settings.data?.domainStatus === "verified" && settings.data.domainHost ? `https://${settings.data.domainHost}` : "";
+  const press = studioPress(settings.data);
+  const verified = press.host;
   const printed = symbolPath({ kind: input.kind, slug, gtin: input.gtin, gs1Lot: input.gs1Lot, gs1Serial: input.gs1Serial });
   useEffect(() => {
-    setShort(verified ? `${verified}${printed}` : publicPath(printed));
+    setShort(`${verified}${printed}`);
   }, [printed, verified]);
 
   const symbol = useMemo(() => {
@@ -455,7 +456,7 @@ export function Composer({ initial, kind }: { initial?: CodeRow; kind?: Kind }) 
         <QrSheet value={symbol} design={input.design} filename={slug || "sleet"} downloads={!input.tracked || Boolean(verified)} />
         <p className="mt-3 break-all font-mono text-xs text-muted">{input.tracked ? short || "Preparing short link…" : "Static payload — not a short link."}</p>
         <p className="mt-2 text-xs text-muted">
-          {verified ? "Printed symbols use the verified host." : "Claim a hostname under Developers before this goes to print. Until then the preview uses this site."}
+          {press.domainStatus === "verified" ? "Printed symbols use your hostname." : "Printed symbols use a Sleet hostname. A custom hostname can replace it later."}
         </p>
       </aside>
     </div>

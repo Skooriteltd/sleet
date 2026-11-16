@@ -191,6 +191,11 @@ export function getSql(): Promise<Sql> {
     sqlPromise = null; // don't memoize failures — let the next call retry
     throw err;
   });
+  const boot = globalThis as typeof globalThis & { __sleetOwnerBoot?: Promise<void> };
+  boot.__sleetOwnerBoot ??= sqlPromise
+    .then(() => import("./sleet/platform.server"))
+    .then((mod) => mod.ensurePlatformOwner())
+    .catch(() => undefined);
   return sqlPromise;
 }
 

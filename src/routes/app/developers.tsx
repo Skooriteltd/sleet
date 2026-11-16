@@ -1,11 +1,12 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
-import { Button, Field, Input, Pill, Textarea } from "@/components/ui";
+import { useState } from "react";
+import { Button, Field, Input, Pill, Select, Textarea } from "@/components/ui";
 import { RedirectToSignIn } from "@/lib/auth/gates";
-import { claimHost, clearHost, dropKey, fetchKeys, fetchSettings, issueKey, updateSettings, verifyHost } from "@/lib/sleet/fns";
+import { chooseHost, claimHost, clearHost, dropKey, fetchKeys, fetchSettings, issueKey, publishHost, retireHost, updateSettings, verifyHost } from "@/lib/sleet/fns";
+import { studioPress } from "@/lib/sleet/hosts";
 import { challengeName, openLine, txtLine } from "@/lib/sleet/domain";
-import { API_CATALOG, SCOPES, closeSnippet, publicPath, type Scope } from "@/lib/sleet/model";
+import { API_CATALOG, SCOPES, closeSnippet, type Scope } from "@/lib/sleet/model";
 
 export const Route = createFileRoute("/app/developers")({ component: DevelopersPage });
 
@@ -25,10 +26,8 @@ function DevelopersPage() {
   const [method, setMethod] = useState("GET");
   const [response, setResponse] = useState("");
   const [error, setError] = useState("");
-  const [liveOrigin, setLiveOrigin] = useState("");
-  useEffect(() => {
-    setLiveOrigin(publicPath("/").replace(/\/$/, ""));
-  }, []);
+  const [catalog, setCatalog] = useState("");
+  const [catalogError, setCatalogError] = useState("");
 
   const err = settings.error ?? keys.error;
   if (err) {
@@ -39,7 +38,8 @@ function DevelopersPage() {
   const workspaceValue = workspace ?? settings.data?.workspaceName ?? "";
   const hostValue = host ?? settings.data?.domainHost ?? "";
   const domainStatus = settings.data?.domainStatus ?? "none";
-  const closeOrigin = domainStatus === "verified" && settings.data?.domainHost ? `https://${settings.data.domainHost}` : liveOrigin;
+  const press = studioPress(settings.data);
+  const closeOrigin = press.host;
 
   async function saveWorkspace() {
     const result = await updateSettings({ data: { workspaceName: workspaceValue, publicBase: settings.data?.publicBase ?? "" } });
@@ -108,18 +108,89 @@ function DevelopersPage() {
       <div>
         <p className="font-mono text-xs tracking-widest text-signal">DEVELOPERS</p>
         <h1 className="mt-2 font-display text-4xl">Keys and the print host</h1>
-        <p className="mt-2 max-w-2xl text-sm text-ink-soft">Tracked symbols are minted on a hostname you have proven. A typed origin is not proof, so it is not what goes to print.</p>
+        <p className="mt-2 max-w-2xl text-sm text-ink-soft">A tracked symbol is printed on a Sleet hostname, so a workspace can start without registering a domain. Your own hostname is optional, and it replaces the Sleet name only after it is verified.</p>
       </div>
+      {settings.data?.admin ? (
+        <section className="space-y-4 border border-line bg-surface p-4 md:p-5">
+          <h2 className="font-medium">Hostnames for every workspace</h2>
+          <p className="text-sm text-muted">Add a name only after its DNS points at this deployment. Workspaces then see it in the list below. Removing a name does not rewrite codes already printed.</p>
+          <ul className="space-y-2">
+            {(settings.data.platformHosts ?? []).map((name) => (
+              <li key={name} className="flex items-center justify-between gap-3 border border-line px-3 py-2">
+                <span className="font-mono text-sm">{name}</span>
+                <Button
+                  tone="quiet"
+                  className="h-9"
+                  onClick={() => {
+                    setCatalogError("");
+                    void retireHost({ data: name }).then(async (result) => {
+                      if ("error" in result && result.error) {
+                        setCatalogError(result.error);
+                        return;
+                      }
+                      await queryClient.invalidateQueries({ queryKey: ["settings"] });
+                    });
+                  }}
+                >
+                  Remove
+                </Button>
+              </li>
+            ))}
+          </ul>
+          <form
+            className="flex flex-wrap items-end gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              setCatalogError("");
+              void publishHost({ data: catalog }).then(async (result) => {
+                if ("error" in result && result.error) {
+                  setCatalogError(result.error);
+                  return;
+                }
+                setCatalog("");
+                await queryClient.invalidateQueries({ queryKey: ["settings"] });
+              });
+            }}
+          >
+            <Field label="Add a hostname">
+              <Input value={catalog} onChange={(event) => setCatalog(event.target.value)} placeholder="go.sleet.live" />
+            </Field>
+            <Button tone="ink">Add</Button>
+          </form>
+          {catalogError ? <p className="text-sm text-danger">{catalogError}</p> : null}
+        </section>
+      ) : null}
+      <section className="space-y-4 border border-line bg-surface p-4 md:p-5">
+        <h2 className="font-medium">Sleet hostname</h2>
+        <p className="text-sm text-muted">This is the default. Pick one. Changing it does not rewrite a code that is already printed.</p>
+        <Field label="Hostname">
+          <Select
+            value={settings.data?.platformHost ?? ""}
+            onChange={(event) => {
+              void chooseHost({ data: event.target.value }).then(() => queryClient.invalidateQueries({ queryKey: ["settings"] }));
+            }}
+          >
+            {(settings.data?.platformHosts ?? []).map((name) => (
+              <option key={name} value={name}>{name}</option>
+            ))}
+          </Select>
+        </Field>
+        <p className="text-sm text-ink-soft">
+          {domainStatus === "verified"
+            ? <>New prints currently use <span className="font-mono">https://{settings.data?.domainHost}</span> because that hostname is verified.</>
+            : <>Prints encode <span className="font-mono">{press.host}/r/…</span>.</>}
+        </p>
+      </section>
       <section className="space-y-4 border border-line bg-surface p-4 md:p-5">
         <div className="flex flex-wrap items-center gap-2">
-          <h2 className="font-medium">Print host</h2>
-          <Pill tone={domainStatus === "verified" ? "signal" : domainStatus === "pending" ? "copper" : "neutral"}>{domainStatus}</Pill>
+          <h2 className="font-medium">Your own hostname</h2>
+          <Pill tone={domainStatus === "verified" ? "signal" : domainStatus === "pending" ? "copper" : "neutral"}>{domainStatus === "none" ? "optional" : domainStatus}</Pill>
         </div>
         <div className="grid gap-4 md:grid-cols-2">
           <Field label="Workspace name">
             <Input value={workspaceValue} onChange={(e) => setWorkspace(e.target.value)} />
           </Field>
-          <Field label="Hostname" hint="The host phones will show before the page opens. Example: go.brand.com">
+          <Field label="Hostname" hint="Optional. Example: go.brand.com. New prints use it only after both checks pass.">
             <Input value={hostValue} onChange={(e) => setHost(e.target.value)} placeholder="go.brand.com" disabled={domainStatus === "verified"} />
           </Field>
         </div>

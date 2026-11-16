@@ -1,6 +1,8 @@
 import { getSql } from "@/lib/db";
 import { asOpenCheck, asTxtCheck, challengeName, hostOk, hostVerdict, isHomepage, normalizeHost, txtMatches, type OpenCheck, type TxtCheck } from "./domain";
 import { studioOpened, txtRecords } from "./domain.server";
+import { PLATFORM_HOSTS } from "./hosts.ts";
+import { platformAccess } from "./platform.server";
 import { campaignIssue, inheritStatus, stateMessage, type CampaignInput, type CampaignStatus } from "./campaign";
 import { cleanRouteKey, countryCode, countryName, mergeRules, scanCsv, type CountryStat, type CsvScan } from "./report";
 import { configuredRouteKeys } from "./rules";
@@ -181,7 +183,7 @@ export async function getSettings(userId: string) {
   await ensureSettings(userId);
   const sql = await getSql();
   const rows = await sql.query<Row>(
-    `select workspace_name, public_base, domain_host, domain_token, domain_status, domain_txt, domain_open from studio_settings where user_id = $1`,
+    `select workspace_name, public_base, domain_host, domain_token, domain_status, domain_txt, domain_open, platform_host from studio_settings where user_id = $1`,
     [userId],
   );
   const status = str(rows[0]?.domain_status);
@@ -194,7 +196,27 @@ export async function getSettings(userId: string) {
     domainTxt: asTxtCheck(str(rows[0]?.domain_txt)),
     domainOpen: asOpenCheck(str(rows[0]?.domain_open)),
     appHost: deploymentHost(),
+    ...(await platformChoice(userId, str(rows[0]?.platform_host))),
   };
+}
+
+async function platformChoice(userId: string, stored: string) {
+  const hosts = await listPlatformHosts();
+  const name = normalizeHost(stored);
+  const access = await platformAccess(userId);
+  return {
+    platformHost: hosts.includes(name) ? name : hosts[0]!,
+    platformHosts: hosts,
+    admin: access.admin,
+    platformRole: access.role,
+  };
+}
+
+export async function listPlatformHosts(): Promise<string[]> {
+  const sql = await getSql();
+  const rows = await sql.query<Row>(`select host from platform_hosts order by created_at, host`);
+  const hosts = rows.map((row) => normalizeHost(str(row.host))).filter(Boolean);
+  return hosts.length ? hosts : [...PLATFORM_HOSTS];
 }
 
 export async function saveSettings(userId: string, input: { workspaceName: string; publicBase: string }) {
@@ -238,6 +260,7 @@ function domainToken(): string {
 export async function claimDomain(userId: string, hostInput: string) {
   const host = normalizeHost(hostInput);
   if (!hostOk(host)) return { error: "Use a public hostname, like go.brand.com. Not an IP, and not localhost." };
+  if ((await listPlatformHosts()).includes(host)) return { error: "That name is provided by Sleet. Pick it as the Sleet hostname. A custom name is one you register." };
   await ensureSettings(userId);
   const sql = await getSql();
   const taken = await sql.query<Row>(
@@ -294,6 +317,49 @@ export async function clearDomain(userId: string) {
     [userId],
   );
   return { domainStatus: "none" as const };
+}
+
+export async function choosePlatformHost(userId: string, hostInput: string) {
+  await ensureSettings(userId);
+  const host = normalizeHost(hostInput);
+  const hosts = await listPlatformHosts();
+  if (!hosts.includes(host)) return { error: "Pick a Sleet hostname from the list." };
+  const sql = await getSql();
+  await sql.query(`update studio_settings set platform_host = $2 where user_id = $1`, [userId, host]);
+  return { platformHost: host };
+}
+
+async function assertAdmin(userId: string): Promise<string | null> {
+  const access = await platformAccess(userId);
+  if (!access.admin) return "Only a platform admin can change the hostname list.";
+  return null;
+}
+
+export async function addPlatformHost(userId: string, hostInput: string) {
+  const denied = await assertAdmin(userId);
+  if (denied) return { error: denied };
+  const host = normalizeHost(hostInput);
+  if (!hostOk(host)) return { error: "Use a public hostname, like go.sleet.live." };
+  const sql = await getSql();
+  const claimed = await sql.query<Row>(
+    `select user_id from studio_settings where domain_host = $1 and domain_status <> 'none'`,
+    [host],
+  );
+  if (claimed.length) return { error: "A workspace has already claimed that hostname." };
+  await sql.query(`insert into platform_hosts (host) values ($1) on conflict do nothing`, [host]);
+  return { hosts: await listPlatformHosts() };
+}
+
+export async function removePlatformHost(userId: string, hostInput: string) {
+  const denied = await assertAdmin(userId);
+  if (denied) return { error: denied };
+  const host = normalizeHost(hostInput);
+  const hosts = await listPlatformHosts();
+  if (!hosts.includes(host)) return { error: "That hostname is not on the list." };
+  if (hosts.length < 2) return { error: "Keep at least one Sleet hostname." };
+  const sql = await getSql();
+  await sql.query(`delete from platform_hosts where host = $1`, [host]);
+  return { hosts: await listPlatformHosts() };
 }
 
 export async function verifiedDomainOwner(host: string): Promise<string | null> {

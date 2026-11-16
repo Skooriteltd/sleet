@@ -6,6 +6,7 @@ import { Button, Input, Pill, Textarea, statusTone } from "@/components/ui";
 import { RedirectToSignIn } from "@/lib/auth/gates";
 import { fetchCodes, fetchSettings, importLinks, loadSample } from "@/lib/sleet/fns";
 import { KIND_LABEL, publicPath, symbolPath, type Kind } from "@/lib/sleet/model";
+import { studioPress } from "@/lib/sleet/hosts";
 import { printMark } from "@/lib/sleet/print";
 
 export const Route = createFileRoute("/app/codes/")({
@@ -96,9 +97,9 @@ function CodesPage() {
     await queryClient.invalidateQueries({ queryKey: ["touchpoints"] });
   }
 
-  const stored = settings.data?.domainStatus ?? "none";
-  const host = stored === "verified" && settings.data?.domainHost ? `https://${settings.data.domainHost}` : "";
-  const domainStatus = host ? "verified" : stored === "pending" ? "pending" : "none";
+  const press = studioPress(settings.data);
+  const host = press.host;
+  const domainStatus = press.domainStatus;
 
   async function copyLink(code: { slug: string; kind: Kind; gtin: string; gs1Lot: string; gs1Serial: string }) {
     const path = symbolPath(code);

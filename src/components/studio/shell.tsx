@@ -1,6 +1,6 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { Braces, Flag, LayoutDashboard, MapPin, Menu, QrCode, Search, Webhook, X } from "lucide-react";
+import { Braces, Flag, LayoutDashboard, MapPin, Menu, QrCode, Search, Shield, Webhook, X } from "lucide-react";
 import type { ReactNode } from "react";
 import { useState } from "react";
 import { UserButton } from "@/lib/auth/gates";
@@ -86,6 +86,22 @@ export function Shell({ children }: { children: ReactNode }) {
                 </div>
               </div>
             ))}
+            {settings.data?.admin ? (
+              <div>
+                <p className="px-3 font-mono text-xs tracking-widest text-paper/50">Platform</p>
+                <div className="mt-2">
+                  <Link
+                    to="/app/platform"
+                    onClick={() => setOpen(false)}
+                    className="flex h-11 items-center gap-3 rounded-md px-3 text-sm text-paper/70"
+                    activeProps={{ className: "bg-white/10 text-paper" }}
+                  >
+                    <Shield className="h-4 w-4" />
+                    Platform
+                  </Link>
+                </div>
+              </div>
+            ) : null}
           </nav>
           <p className="mt-auto px-3 pt-8 font-mono text-xs text-paper/50">API v1 · /r and /01</p>
         </aside>

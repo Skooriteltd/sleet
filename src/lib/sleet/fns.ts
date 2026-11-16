@@ -5,6 +5,9 @@ import {
   bulkLinks,
   codeStats,
   claimDomain,
+  choosePlatformHost,
+  addPlatformHost,
+  removePlatformHost,
   clearDomain,
   closeLatest,
   createCodeForUser,
@@ -46,6 +49,8 @@ import {
   type TouchInput,
 } from "./data.server";
 import { type CampaignInput } from "./campaign";
+import { acceptInvite, createPlatformInvite, peekInvite, platformOverview, revokePlatformInvite, setPlatformRole } from "./platform.server";
+import { type PlatformRole } from "./platform";
 import { testWebhook } from "./hooks.server";
 import { isKind, parseScopes, type CodeInput, type CodeStatus, type Scope } from "./model";
 import { reportWindow, windowBounds } from "./window";
@@ -191,6 +196,49 @@ export const logDrop = createServerFn({ method: "POST" })
   .validator((input: { id: string; qty: number; placedOn: string; note: string }) => input)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => addDrop(context.userId, data.id, data));
+
+export const chooseHost = createServerFn({ method: "POST" })
+  .validator((host: string) => host)
+  .middleware([authMiddleware])
+  .handler(async ({ context, data }) => choosePlatformHost(context.userId, data));
+
+export const publishHost = createServerFn({ method: "POST" })
+  .validator((host: string) => host)
+  .middleware([authMiddleware])
+  .handler(async ({ context, data }) => addPlatformHost(context.userId, data));
+
+export const retireHost = createServerFn({ method: "POST" })
+  .validator((host: string) => host)
+  .middleware([authMiddleware])
+  .handler(async ({ context, data }) => removePlatformHost(context.userId, data));
+
+export const fetchPlatform = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => platformOverview(context.userId));
+
+export const savePlatformRole = createServerFn({ method: "POST" })
+  .validator((input: { userId: string; role: PlatformRole }) => input)
+  .middleware([authMiddleware])
+  .handler(async ({ context, data }) => setPlatformRole(context.userId, data.userId, data.role));
+
+export const sendInvite = createServerFn({ method: "POST" })
+  .validator((input: { email: string; role: PlatformRole }) => input)
+  .middleware([authMiddleware])
+  .handler(async ({ context, data }) => createPlatformInvite(context.userId, data.email, data.role));
+
+export const dropInvite = createServerFn({ method: "POST" })
+  .validator((id: string) => id)
+  .middleware([authMiddleware])
+  .handler(async ({ context, data }) => revokePlatformInvite(context.userId, data));
+
+export const lookupInvite = createServerFn({ method: "GET" })
+  .validator((token: string) => token)
+  .handler(async ({ data }) => peekInvite(data));
+
+export const takeInvite = createServerFn({ method: "POST" })
+  .validator((token: string) => token)
+  .middleware([authMiddleware])
+  .handler(async ({ context, data }) => acceptInvite(context.userId, data));
 
 export const claimHost = createServerFn({ method: "POST" })
   .validator((host: string) => host)

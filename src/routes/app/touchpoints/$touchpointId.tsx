@@ -8,6 +8,7 @@ import { ShareReport } from "@/components/studio/share-report";
 import { RedirectToSignIn } from "@/lib/auth/gates";
 import { fetchSettings, fetchTouchpoint, logDrop, removeTouchpoint, saveTouchpoint } from "@/lib/sleet/fns";
 import { MEDIUMS } from "@/lib/sleet/model";
+import { studioPress } from "@/lib/sleet/hosts";
 import { printMark } from "@/lib/sleet/print";
 
 export const Route = createFileRoute("/app/touchpoints/$touchpointId")({ component: TouchpointPage });
@@ -36,9 +37,9 @@ function TouchpointPage() {
   const { touchpoint, drops, codes, outcomes } = query.data;
   const yieldPct = touchpoint.distributedQty > 0 ? Math.round((touchpoint.uniqueCount / touchpoint.distributedQty) * 1000) / 10 : null;
   const uniques = codes.reduce((sum, code) => sum + code.uniqueCount, 0);
-  const stored = settings.data?.domainStatus ?? "none";
-  const host = stored === "verified" && settings.data?.domainHost ? `https://${settings.data.domainHost}` : "";
-  const domainStatus = host ? "verified" : stored === "pending" ? "pending" : "none";
+  const press = studioPress(settings.data);
+  const host = press.host;
+  const domainStatus = press.domainStatus;
 
   async function refresh() {
     await queryClient.invalidateQueries({ queryKey: ["touchpoint", touchpointId] });

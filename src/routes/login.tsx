@@ -1,13 +1,20 @@
 import { createFileRoute, Link, Navigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Wordmark } from "@/components/studio/wordmark";
 import { Button, Field, Input } from "@/components/ui";
 import { GROK_PROVIDERS, authClient, signIn } from "@/lib/auth/client";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
+import { lookupInvite, takeInvite } from "@/lib/sleet/fns";
 
-export const Route = createFileRoute("/login")({ component: Login });
+export const Route = createFileRoute("/login")({
+  validateSearch: (search: Record<string, unknown>): { invite?: string } => ({
+    invite: typeof search.invite === "string" && search.invite ? search.invite : undefined,
+  }),
+  component: Login,
+});
 
 function Login() {
+  const { invite } = Route.useSearch();
   const { user, isPending } = useCurrentUserState();
   const [mode, setMode] = useState<"in" | "up">("up");
   const [name, setName] = useState("");
@@ -15,8 +22,27 @@ function Login() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [lockedEmail, setLockedEmail] = useState(false);
 
-  if (isPending) {
+  useEffect(() => {
+    if (!invite) return;
+    void lookupInvite({ data: invite }).then((result) => {
+      if ("email" in result && result.email) {
+        setEmail(result.email);
+        setLockedEmail(true);
+        setMode("up");
+      } else if ("error" in result && result.error) setError(result.error);
+    });
+  }, [invite]);
+
+  useEffect(() => {
+    if (!user || !invite) return;
+    void takeInvite({ data: invite }).finally(() => {
+      window.location.assign("/app");
+    });
+  }, [user, invite]);
+
+  if (isPending || (user && invite)) {
     return (
       <main className="grid min-h-screen place-items-center bg-paper">
         <div className="h-10 w-40 animate-pulse rounded-md bg-paper-2" />
@@ -36,6 +62,13 @@ function Login() {
     if (result.error) {
       setError(result.error.message ?? "Could not sign in.");
       return;
+    }
+    if (invite) {
+      const accepted = await takeInvite({ data: invite });
+      if ("error" in accepted && accepted.error) {
+        setError(accepted.error);
+        return;
+      }
     }
     window.location.assign("/app");
   }
@@ -79,7 +112,7 @@ function Login() {
               </Field>
             ) : null}
             <Field label="Email">
-              <Input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" />
+              <Input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" readOnly={lockedEmail} />
             </Field>
             <Field label="Password" hint="At least 8 characters.">
               <Input type="password" required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={mode === "up" ? "new-password" : "current-password"} />

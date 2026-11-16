@@ -13,9 +13,10 @@ import { WhereItLands } from "@/components/studio/where-it-lands";
 import { Button, Pill, statusTone } from "@/components/ui";
 import { RedirectToSignIn } from "@/lib/auth/gates";
 import { changeStatus, fetchCode, fetchScans, fetchSettings, removeCode } from "@/lib/sleet/fns";
-import { KIND_LABEL, nativeContent, publicPath, symbolPath } from "@/lib/sleet/model";
+import { KIND_LABEL, nativeContent, symbolPath } from "@/lib/sleet/model";
 import { marketRuleLabel, packetImages, printMark, printSheet, ruleLines } from "@/lib/sleet/print";
 import { countryName, routeLabel } from "@/lib/sleet/report";
+import { studioPress } from "@/lib/sleet/hosts";
 import { reportWindow } from "@/lib/sleet/window";
 
 export const Route = createFileRoute("/app/codes/$codeId")({ component: CodePage });
@@ -42,9 +43,9 @@ function CodePage() {
     const row = query.data?.code;
     if (!row) return;
     const path = symbolPath(row);
-    const verified = settings.data?.domainStatus === "verified" && settings.data.domainHost ? `https://${settings.data.domainHost}` : "";
-    setShort(verified ? `${verified}${path}` : publicPath(path));
-  }, [query.data?.code, settings.data?.domainHost, settings.data?.domainStatus]);
+    const press = studioPress(settings.data);
+    setShort(`${press.host}${path}`);
+  }, [query.data?.code, settings.data]);
   useEffect(() => {
     setOlder([]);
     setScanCursor(query.data?.stats.scansCursor ?? null);
@@ -71,9 +72,9 @@ function CodePage() {
   const value = code.tracked ? short || "sleet" : nativeContent(code.kind, code.payload, utm);
   const uniqueRate = code.scanCount > 0 ? `${Math.round((code.uniqueCount / code.scanCount) * 100)}%` : "—";
   const utmLabel = [code.utmSource, code.utmMedium, code.utmCampaign].filter(Boolean).join(" / ") || "None";
-  const stored = settings.data?.domainStatus ?? "none";
-  const pressHost = stored === "verified" && settings.data?.domainHost ? `https://${settings.data.domainHost}` : "";
-  const domainStatus = pressHost ? "verified" : stored === "pending" ? "pending" : "none";
+  const press = studioPress(settings.data);
+  const domainStatus = press.domainStatus;
+  const pressHost = press.host;
   const mark = printMark({ tracked: code.tracked, domainStatus });
   const images = packetImages({ tracked: code.tracked, domainStatus });
   const sheet = printSheet({

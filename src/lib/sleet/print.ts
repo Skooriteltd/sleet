@@ -16,7 +16,10 @@ export function printMark(input: { tracked: boolean; domainStatus: string }): Pr
     };
   }
   if (input.domainStatus === "verified") {
-    return { ready: true, title: "Print ready", reason: "The file encodes the verified host." };
+    return { ready: true, title: "Print ready", reason: "The file encodes your hostname." };
+  }
+  if (input.domainStatus === "platform") {
+    return { ready: true, title: "Print ready", reason: "The file encodes a Sleet hostname." };
   }
   if (input.domainStatus === "pending") {
     return {
@@ -170,7 +173,11 @@ export function inkedUrl(host: string, code: { kind: Kind; slug: string; gtin?: 
 export function pressDownload(input: { tracked: boolean; domainStatus: string; host: string }):
   | { serve: false; reason: string }
   | { serve: true; header: "ready" | "static"; reason: string } {
-  const status = input.host ? "verified" : input.domainStatus === "pending" ? "pending" : "none";
+  const status = !input.host
+    ? input.domainStatus === "pending" ? "pending" : "none"
+    : input.domainStatus === "verified" || input.domainStatus === "platform"
+      ? input.domainStatus
+      : "platform";
   const mark = printMark({ tracked: input.tracked, domainStatus: status });
   if (input.tracked && !mark.ready) return { serve: false, reason: mark.reason };
   return { serve: true, header: mark.ready ? "ready" : "static", reason: mark.reason };

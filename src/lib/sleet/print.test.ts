@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { isPlatformAdmin, printHost } from "./hosts.ts";
 import { crc32, packetBase, packetImages, pressDownload, printMark, printSheet, runManifest, splitPrintRun, storeZip } from "./print.ts";
 
 describe("print mark", () => {
   it("is ready only when a tracked symbol encodes a verified host", () => {
-    assert.equal(printMark({ tracked: true, domainStatus: "verified" }).ready, true);
+    assert.equal(printMark({ tracked: true, domainStatus: "platform" }).ready, true);
+    assert.match(printMark({ tracked: true, domainStatus: "platform" }).reason, /Sleet hostname/);
     assert.equal(printMark({ tracked: true, domainStatus: "verified" }).title, "Print ready");
     const pending = printMark({ tracked: true, domainStatus: "pending" });
     assert.equal(pending.ready, false);
@@ -15,6 +17,14 @@ describe("print mark", () => {
     assert.equal(baked.ready, false);
     assert.match(baked.reason, /static/);
     assert.match(baked.reason, /cannot be changed/);
+    assert.equal(printHost({ domainStatus: "none", domainHost: "", platformHost: "" }).host, "https://sleet.live");
+    assert.equal(printHost({ domainStatus: "verified", domainHost: "go.brand.com", platformHost: "sleet.live" }).source, "custom");
+    assert.equal(printHost({ domainStatus: "none", domainHost: "", platformHost: "go.sleet.live" }).host, "https://go.sleet.live");
+    assert.equal(isPlatformAdmin("user-1", "ada@example.com", ""), false);
+    assert.equal(isPlatformAdmin("user-1", "ada@example.com", "ada@example.com"), true);
+    assert.equal(isPlatformAdmin("user-1", "", "user-1"), true);
+    const file = pressDownload({ tracked: true, domainStatus: "platform", host: "https://sleet.live" });
+    assert.equal(file.serve, true);
   });
 });
 
@@ -86,7 +96,7 @@ describe("print run", () => {
     assert.equal(pending.serve, false);
     if (!pending.serve) assert.match(pending.reason, /pending/);
     const ready = pressDownload({ tracked: true, domainStatus: "verified", host: "https://go.brand.com" });
-    assert.deepEqual(ready, { serve: true, header: "ready", reason: "The file encodes the verified host." });
+    assert.deepEqual(ready, { serve: true, header: "ready", reason: "The file encodes your hostname." });
     const baked = pressDownload({ tracked: false, domainStatus: "verified", host: "https://go.brand.com" });
     assert.equal(baked.serve, true);
     if (baked.serve) assert.equal(baked.header, "static");
