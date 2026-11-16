@@ -1,6 +1,10 @@
 import { getSql } from "@/lib/db";
-import { challengeName, hostOk, isHomepage, normalizeHost, txtMatches } from "./domain";
-import { txtRecords } from "./domain.server";
+import { asOpenCheck, asTxtCheck, challengeName, hostOk, hostVerdict, isHomepage, normalizeHost, txtMatches, type OpenCheck, type TxtCheck } from "./domain";
+import { studioOpened, txtRecords } from "./domain.server";
+import { campaignIssue, inheritStatus, stateMessage, type CampaignInput, type CampaignStatus } from "./campaign";
+import { cleanRouteKey, countryCode, countryName, mergeRules, scanCsv, type CountryStat, type CsvScan } from "./report";
+import { configuredRouteKeys } from "./rules";
+import { daysWindow, eachDay, previousWindow, windowBounds, type ReportWindow } from "./window";
 import { clampLimit, decodeCursor, encodeCursor, likeQuery } from "./page";
 import { normalizeGtin } from "./gs1";
 import { sanitizeRules } from "./market";
@@ -88,6 +92,16 @@ function mapCode(row: Row): CodeRow {
   const scanLimit = numOrNull(row.scan_limit);
   const scanCount = num(row.scan_count);
   const capCount = row.success_count == null ? scanCount : num(row.success_count);
+  const own = effectiveStatus({ status, expiresAt, activeFrom, scanLimit, scanCount, capCount });
+  const campaignId = row.campaign_id ? str(row.campaign_id) : null;
+  const clock = campaignId
+    ? {
+        status: (str(row.campaign_status) === "paused" ? "paused" : "active") as CampaignStatus,
+        startsAt: iso(row.campaign_starts_at),
+        expiresAt: iso(row.campaign_expires_at),
+      }
+    : null;
+  const effective = inheritStatus(own, clock);
   return {
     id: str(row.id),
     name: str(row.name),
@@ -95,7 +109,7 @@ function mapCode(row: Row): CodeRow {
     kind,
     tracked: Boolean(row.tracked),
     status,
-    effective: effectiveStatus({ status, expiresAt, activeFrom, scanLimit, scanCount, capCount }),
+    effective,
     destination: str(row.destination),
     payload,
     design,
@@ -110,11 +124,27 @@ function mapCode(row: Row): CodeRow {
     activeFrom,
     scanLimit,
     expiredMessage: str(row.expired_message),
+    fenceLat: row.fence_lat == null || row.fence_lat === "" ? null : Number(row.fence_lat),
+    fenceLng: row.fence_lng == null || row.fence_lng === "" ? null : Number(row.fence_lng),
+    fenceRadiusM: row.fence_radius_m == null || row.fence_radius_m === "" ? null : num(row.fence_radius_m),
     tags: str(row.tags),
     scanCount,
     uniqueCount: num(row.unique_count),
     touchpointId: row.touchpoint_id ? str(row.touchpoint_id) : null,
     touchpointName: row.touchpoint_name ? str(row.touchpoint_name) : null,
+    campaignId,
+    campaignName: campaignId && row.campaign_name ? str(row.campaign_name) : null,
+    campaignMessage: campaignId && effective !== own
+      ? stateMessage(effective, {
+          paused: str(row.campaign_paused_message),
+          scheduled: str(row.campaign_scheduled_message),
+          expired: str(row.campaign_expired_message),
+        })
+      : "",
+    blockedByCampaign: effective !== own,
+    campaignFenceLat: campaignId ? numOrNull(row.campaign_fence_lat) : null,
+    campaignFenceLng: campaignId ? numOrNull(row.campaign_fence_lng) : null,
+    campaignFenceRadiusM: campaignId ? numOrNull(row.campaign_fence_radius_m) : null,
     gtin: str(row.gtin),
     gs1Lot: str(row.gs1_lot),
     gs1Serial: str(row.gs1_serial),
@@ -125,9 +155,18 @@ function mapCode(row: Row): CodeRow {
 }
 
 const CODE_SELECT = `
-  select c.*, t.name as touchpoint_name
+  select c.*, t.name as touchpoint_name,
+    g.name as campaign_name, g.status as campaign_status,
+    g.starts_at as campaign_starts_at, g.expires_at as campaign_expires_at,
+    g.paused_message as campaign_paused_message,
+    g.scheduled_message as campaign_scheduled_message,
+    g.paused_message as campaign_paused_message,
+    g.scheduled_message as campaign_scheduled_message,
+    g.expired_message as campaign_expired_message,
+    g.fence_lat as campaign_fence_lat, g.fence_lng as campaign_fence_lng, g.fence_radius_m as campaign_fence_radius_m
   from qr_codes c
   left join touchpoints t on t.id = c.touchpoint_id and t.user_id = c.user_id
+  left join campaigns g on g.id = c.campaign_id and g.user_id = c.user_id
 `;
 
 async function ensureSettings(userId: string) {
@@ -142,7 +181,7 @@ export async function getSettings(userId: string) {
   await ensureSettings(userId);
   const sql = await getSql();
   const rows = await sql.query<Row>(
-    `select workspace_name, public_base, domain_host, domain_token, domain_status from studio_settings where user_id = $1`,
+    `select workspace_name, public_base, domain_host, domain_token, domain_status, domain_txt, domain_open from studio_settings where user_id = $1`,
     [userId],
   );
   const status = str(rows[0]?.domain_status);
@@ -152,6 +191,8 @@ export async function getSettings(userId: string) {
     domainHost: str(rows[0]?.domain_host),
     domainToken: str(rows[0]?.domain_token),
     domainStatus: status === "pending" || status === "verified" ? status : "none",
+    domainTxt: asTxtCheck(str(rows[0]?.domain_txt)),
+    domainOpen: asOpenCheck(str(rows[0]?.domain_open)),
     appHost: deploymentHost(),
   };
 }
@@ -207,7 +248,7 @@ export async function claimDomain(userId: string, hostInput: string) {
   const token = domainToken();
   await sql.query(
     `update studio_settings
-     set domain_host = $2, domain_token = $3, domain_status = 'pending', domain_verified_at = null
+     set domain_host = $2, domain_token = $3, domain_status = 'pending', domain_verified_at = null, domain_txt = '', domain_open = '', public_base = ''
      where user_id = $1`,
     [userId, host, token],
   );
@@ -218,24 +259,29 @@ export async function verifyDomain(userId: string) {
   const settings = await getSettings(userId);
   if (!settings.domainHost || settings.domainStatus === "none") return { error: "Claim a host first." };
   if (!settings.domainToken) return { error: "Claim a host first." };
-  let records: string[] = [];
+  let txt: TxtCheck = "missing";
   try {
-    records = await txtRecords(challengeName(settings.domainHost));
+    const records = await txtRecords(challengeName(settings.domainHost));
+    txt = txtMatches(records, settings.domainToken) ? "match" : "mismatch";
   } catch {
-    return { error: `No TXT record at ${challengeName(settings.domainHost)} yet.` };
+    txt = "missing";
   }
-  if (!txtMatches(records, settings.domainToken)) {
-    return { error: "The TXT record is there, but it does not match this workspace." };
-  }
+  const open: OpenCheck = txt === "match" && (await studioOpened(settings.domainHost, settings.domainToken)) ? "open" : txt === "match" ? "closed" : "";
+  const status = hostVerdict(txt, open);
   const origin = `https://${settings.domainHost}`;
   const sql = await getSql();
   await sql.query(
     `update studio_settings
-     set domain_status = 'verified', domain_verified_at = now(), public_base = $2
+     set domain_status = $2, domain_txt = $3, domain_open = $4,
+         domain_verified_at = case when $2 = 'verified' then now() else null end,
+         public_base = case when $2 = 'verified' then $5 else '' end
      where user_id = $1`,
-    [userId, origin],
+    [userId, status, txt, open, origin],
   );
-  return { domainHost: settings.domainHost, domainStatus: "verified" as const, publicBase: origin };
+  if (status === "verified") return { domainHost: settings.domainHost, domainStatus: status, txt, open, publicBase: origin };
+  if (txt === "missing") return { error: `No TXT record at ${challengeName(settings.domainHost)} yet.`, domainStatus: status, txt, open };
+  if (txt === "mismatch") return { error: "The TXT record is there, but it does not match this workspace.", domainStatus: status, txt, open };
+  return { error: "The record matches, but the name does not open this studio.", domainStatus: status, txt, open };
 }
 
 export async function clearDomain(userId: string) {
@@ -243,7 +289,7 @@ export async function clearDomain(userId: string) {
   const sql = await getSql();
   await sql.query(
     `update studio_settings
-     set domain_host = '', domain_token = '', domain_status = 'none', domain_verified_at = null, public_base = ''
+     set domain_host = '', domain_token = '', domain_status = 'none', domain_verified_at = null, domain_txt = '', domain_open = '', public_base = ''
      where user_id = $1`,
     [userId],
   );
@@ -261,11 +307,30 @@ export async function verifiedDomainOwner(host: string): Promise<string | null> 
   return rows[0] ? str(rows[0].user_id) : null;
 }
 
+export async function domainTokenForHost(host: string): Promise<string> {
+  const name = normalizeHost(host);
+  if (!name) return "";
+  const sql = await getSql();
+  const rows = await sql.query<Row>(
+    `select domain_token from studio_settings where domain_host = $1 and domain_status <> 'none' and domain_token <> ''`,
+    [name],
+  );
+  return str(rows[0]?.domain_token);
+}
+
 async function ownedTouchpoint(userId: string, id: string | null): Promise<string | null> {
   if (!id) return null;
   const sql = await getSql();
   const rows = await sql.query<Row>(`select id from touchpoints where id = $1 and user_id = $2`, [id, userId]);
   return rows.length ? id : null;
+}
+
+async function resolveCampaign(userId: string, id: string | null): Promise<{ id: string | null } | { error: string }> {
+  if (!id) return { id: null };
+  const sql = await getSql();
+  const rows = await sql.query<Row>(`select id from campaigns where id = $1 and user_id = $2`, [id, userId]);
+  if (!rows.length) return { error: "Campaign not found." };
+  return { id };
 }
 
 function storedRoutes(kind: string, raw: unknown) {
@@ -344,7 +409,7 @@ function gs1Rank(row: Row, lot: string, serial: string): number {
   return (lot !== "" && str(row.gs1_lot) === lot ? 2 : 0) + (serial !== "" && str(row.gs1_serial) === serial ? 1 : 0);
 }
 
-async function insertCode(userId: string, input: CodeInput, slug: string, passwordHash: string) {
+async function insertCode(userId: string, input: CodeInput, slug: string, passwordHash: string, campaignId: string | null) {
   const sql = await getSql();
   const id = newId("code");
   const touch = await ownedTouchpoint(userId, input.touchpointId);
@@ -356,12 +421,12 @@ async function insertCode(userId: string, input: CodeInput, slug: string, passwo
       id, user_id, touchpoint_id, name, slug, kind, tracked, status, destination,
       payload, design, ios_url, android_url, desktop_url, utm_source, utm_medium, utm_campaign,
       password_hash, expires_at, active_from, scan_limit, expired_message, tags,
-      gtin, gs1_lot, gs1_serial, routes
+      gtin, gs1_lot, gs1_serial, routes, campaign_id, fence_lat, fence_lng, fence_radius_m
     ) values (
       $1,$2,$3,$4,$5,$6,$7,'active',$8,
       $9::jsonb,$10::jsonb,$11,$12,$13,$14,$15,$16,
       $17,$18,$19,$20,$21,$22,
-      $23,$24,$25,$26::jsonb
+      $23,$24,$25,$26::jsonb,$27,$28,$29,$30
     )`,
     [
       id,
@@ -395,6 +460,10 @@ async function insertCode(userId: string, input: CodeInput, slug: string, passwo
       input.kind === "gs1" ? input.gs1Lot.trim() : "",
       input.kind === "gs1" ? input.gs1Serial.trim() : "",
       JSON.stringify(rules),
+      campaignId,
+      tracked ? input.fenceLat : null,
+      tracked ? input.fenceLng : null,
+      tracked ? input.fenceRadiusM : null,
     ],
   );
   return getCode(userId, id);
@@ -403,13 +472,15 @@ async function insertCode(userId: string, input: CodeInput, slug: string, passwo
 export async function createCodeForUser(userId: string, input: CodeInput): Promise<{ code: CodeRow } | { error: string }> {
   const problem = validateInput(input, "create");
   if (problem) return { error: problem };
+  const campaign = await resolveCampaign(userId, input.campaignId);
+  if ("error" in campaign) return campaign;
   let passwordHash = "";
   if (input.tracked && input.passwordAction === "set") passwordHash = await hashPassword(input.password.trim());
   const custom = input.slug.trim().toLowerCase();
   if (custom) {
     if (!slugOk(custom)) return { error: "Slugs use lowercase letters, numbers, and hyphens." };
     try {
-      const code = await insertCode(userId, input, custom, passwordHash);
+      const code = await insertCode(userId, input, custom, passwordHash, campaign.id);
       if (!code) return { error: "Could not save the symbol." };
       return { code };
     } catch (error) {
@@ -420,7 +491,7 @@ export async function createCodeForUser(userId: string, input: CodeInput): Promi
   }
   for (let i = 0; i < 5; i += 1) {
     try {
-      const code = await insertCode(userId, input, randomSlug(), passwordHash);
+      const code = await insertCode(userId, input, randomSlug(), passwordHash, campaign.id);
       if (!code) return { error: "Could not save the symbol." };
       return { code };
     } catch (error) {
@@ -441,6 +512,8 @@ export async function updateCodeForUser(
   if (!existing) return { error: "Symbol not found." };
   const problem = validateInput(input, "update");
   if (problem) return { error: problem };
+  const campaign = await resolveCampaign(userId, input.campaignId);
+  if ("error" in campaign) return campaign;
   const sql = await getSql();
   const full = await sql.query<Row>(`select password_hash, status from qr_codes where id = $1 and user_id = $2`, [
     id,
@@ -464,7 +537,8 @@ export async function updateCodeForUser(
         payload = $10::jsonb, design = $11::jsonb, ios_url = $12, android_url = $13, desktop_url = $14,
         utm_source = $15, utm_medium = $16, utm_campaign = $17, password_hash = $18,
         expires_at = $19, active_from = $20, scan_limit = $21, expired_message = $22, tags = $23,
-        gtin = $24, gs1_lot = $25, gs1_serial = $26, routes = $27::jsonb,
+        gtin = $24, gs1_lot = $25, gs1_serial = $26, routes = $27::jsonb, campaign_id = $28,
+        fence_lat = $29, fence_lng = $30, fence_radius_m = $31,
         updated_at = now()
       where id = $1 and user_id = $2`,
       [
@@ -500,6 +574,10 @@ export async function updateCodeForUser(
         input.kind === "gs1" ? input.gs1Lot.trim() : "",
         input.kind === "gs1" ? input.gs1Serial.trim() : "",
         JSON.stringify(rules),
+        campaign.id,
+        tracked ? input.fenceLat : null,
+        tracked ? input.fenceLng : null,
+        tracked ? input.fenceRadiusM : null,
       ],
     );
   } catch (error) {
@@ -539,6 +617,8 @@ export type ScanRow = {
   outcome: string;
   referrer: string;
   locale: string;
+  country: string;
+  routeKey: string;
 };
 
 export type DayPoint = { day: string; scans: number; unique: number };
@@ -554,6 +634,8 @@ function mapScan(row: Row): ScanRow {
     outcome: str(row.outcome),
     referrer: str(row.referrer),
     locale: str(row.locale),
+    country: str(row.country),
+    routeKey: str(row.route_key),
   };
 }
 
@@ -579,19 +661,21 @@ function fillDays(rows: Row[], days: number): DayPoint[] {
 export async function listScans(
   userId: string,
   codeId: string,
-  page: { limit?: number; cursor?: string | null } = {},
+  page: { limit?: number; cursor?: string | null; start?: string | null; end?: string | null } = {},
 ): Promise<{ scans: ScanRow[]; nextCursor: string | null }> {
   const sql = await getSql();
   const limit = clampLimit(page.limit, 40);
   const cursor = decodeCursor(page.cursor);
   const rows = await sql.query<Row>(
-    `select id, scanned_at, device, os, browser, is_unique, outcome, referrer, locale
+    `select id, scanned_at, device, os, browser, is_unique, outcome, referrer, locale, country, route_key
      from scans
      where user_id = $1 and code_id = $2
        and ($3::timestamptz is null or (scanned_at, id) < ($3::timestamptz, $4))
+       and ($6::timestamptz is null or scanned_at >= $6)
+       and ($7::timestamptz is null or scanned_at < $7)
      order by scanned_at desc, id desc
      limit $5`,
-    [userId, codeId, cursor?.time ?? null, cursor?.id ?? "", limit + 1],
+    [userId, codeId, cursor?.time ?? null, cursor?.id ?? "", limit + 1, page.start ?? null, page.end ?? null],
   );
   const pageRows = rows.slice(0, limit);
   const last = pageRows[pageRows.length - 1];
@@ -601,43 +685,147 @@ export async function listScans(
   };
 }
 
-export async function codeStats(userId: string, codeId: string) {
+function seriesFor(rows: Row[], span: ReportWindow): DayPoint[] {
+  const map = new Map<string, DayPoint>();
+  for (const row of rows) {
+    const day = str(row.day).slice(0, 10);
+    map.set(day, { day, scans: num(row.scans), unique: num(row.uniques) });
+  }
+  return eachDay(span.from, span.to).map((day) => map.get(day) ?? { day, scans: 0, unique: 0 });
+}
+
+async function scanRollup(userId: string, span: ReportWindow, scope: { codeId: string; campaignId: string }, configured: string[]) {
   const sql = await getSql();
-  const [series, outcomes, closed, devices, scans] = await Promise.all([
+  const { start, end } = windowBounds(span);
+  const prev = windowBounds(previousWindow(span));
+  const filter = `s.user_id = $1 and ($2 = '' or s.code_id = $2) and ($3 = '' or c.campaign_id = $3)`;
+  const args = [userId, scope.codeId, scope.campaignId, start, end];
+  const [series, outcomes, closed, devices, rules, countries, previous] = await Promise.all([
     sql.query<Row>(
-      `select to_char(scanned_at at time zone 'utc', 'YYYY-MM-DD') as day,
+      `select to_char(s.scanned_at at time zone 'utc', 'YYYY-MM-DD') as day,
               count(*)::int as scans,
-              count(*) filter (where is_unique)::int as uniques
-       from scans
-       where user_id = $1 and code_id = $2 and scanned_at > now() - interval '14 days'
+              count(*) filter (where s.is_unique)::int as uniques
+       from scans s join qr_codes c on c.id = s.code_id
+       where ${filter} and s.scanned_at >= $4 and s.scanned_at < $5
        group by 1 order by 1`,
-      [userId, codeId],
+      args,
     ),
     sql.query<Row>(
-      `select outcome, count(*)::int as count from scans where user_id = $1 and code_id = $2 group by outcome order by count desc`,
-      [userId, codeId],
+      `select s.outcome, count(*)::int as count
+       from scans s join qr_codes c on c.id = s.code_id
+       where ${filter} and s.scanned_at >= $4 and s.scanned_at < $5
+       group by s.outcome order by count desc`,
+      args,
     ),
     sql.query<Row>(
-      `select kind, count(*)::int as count from scan_outcomes where user_id = $1 and code_id = $2 group by kind order by count desc`,
-      [userId, codeId],
+      `select o.kind, count(*)::int as count
+       from scan_outcomes o join scans s on s.id = o.scan_id join qr_codes c on c.id = s.code_id
+       where ${filter} and s.scanned_at >= $4 and s.scanned_at < $5
+       group by o.kind order by count desc`,
+      args,
     ),
     sql.query<Row>(
-      `select device, count(*)::int as count from scans where user_id = $1 and code_id = $2 group by device order by count desc`,
-      [userId, codeId],
+      `select s.device, count(*)::int as count
+       from scans s join qr_codes c on c.id = s.code_id
+       where ${filter} and s.scanned_at >= $4 and s.scanned_at < $5
+       group by s.device order by count desc`,
+      args,
     ),
-    listScans(userId, codeId, { limit: 40 }),
+    sql.query<Row>(
+      `select s.route_key as key, count(*)::int as scans, count(*) filter (where s.is_unique)::int as uniques
+       from scans s join qr_codes c on c.id = s.code_id
+       where ${filter} and s.outcome = 'redirect' and s.route_key <> '' and s.scanned_at >= $4 and s.scanned_at < $5
+       group by s.route_key`,
+      args,
+    ),
+    sql.query<Row>(
+      `select s.country, count(*)::int as scans, count(*) filter (where s.is_unique)::int as uniques
+       from scans s join qr_codes c on c.id = s.code_id
+       where ${filter} and s.country <> '' and s.scanned_at >= $4 and s.scanned_at < $5
+       group by s.country order by scans desc`,
+      args,
+    ),
+    sql.query<Row>(
+      `select count(*)::int as scans
+       from scans s join qr_codes c on c.id = s.code_id
+       where ${filter} and s.scanned_at >= $4 and s.scanned_at < $5`,
+      [userId, scope.codeId, scope.campaignId, prev.start, prev.end],
+    ),
   ]);
+  const days = seriesFor(series, span);
+  const closedRows = closed.map((row) => ({ kind: str(row.kind), count: num(row.count) }));
   return {
-    series: fillDays(series, 14),
-    outcomes: outcomes.map((r) => ({ outcome: str(r.outcome), count: num(r.count) })),
-    closed: closed.map((r) => ({ kind: str(r.kind), count: num(r.count) })),
-    devices: devices.map((r) => ({ device: str(r.device), count: num(r.count) })),
-    scans: scans.scans,
-    scansCursor: scans.nextCursor,
+    window: span,
+    series: days,
+    outcomes: outcomes.map((row) => ({ outcome: str(row.outcome), count: num(row.count) })),
+    closed: closedRows,
+    devices: devices.map((row) => ({ device: str(row.device), count: num(row.count) })),
+    rules: mergeRules(configured, rules.map((row) => ({ key: str(row.key), scans: num(row.scans), unique: num(row.uniques) }))),
+    countries: countries.map((row) => ({ code: str(row.country), name: countryName(str(row.country)), scans: num(row.scans), unique: num(row.uniques) })),
+    totals: {
+      scans: days.reduce((sum, row) => sum + row.scans, 0),
+      unique: days.reduce((sum, row) => sum + row.unique, 0),
+      previous: num(previous[0]?.scans),
+      closed: closedRows.reduce((sum, row) => sum + row.count, 0),
+    },
   };
 }
 
-export async function overview(userId: string) {
+export async function codeStats(userId: string, codeId: string, span: ReportWindow = daysWindow(14)) {
+  const code = await getCode(userId, codeId);
+  const { start, end } = windowBounds(span);
+  const [rollup, scans] = await Promise.all([
+    scanRollup(userId, span, { codeId, campaignId: "" }, code ? configuredRouteKeys(code) : []),
+    listScans(userId, codeId, { limit: 40, start, end }),
+  ]);
+  return { ...rollup, scans: scans.scans, scansCursor: scans.nextCursor };
+}
+
+export type CampaignMemberStat = {
+  id: string;
+  name: string;
+  status: string;
+  effective: string;
+  scans: number;
+  unique: number;
+};
+
+export async function campaignStats(userId: string, campaignId: string, span: ReportWindow = daysWindow(14)) {
+  const current = await getCampaign(userId, campaignId);
+  if (!current) return null;
+  const { start, end } = windowBounds(span);
+  const sql = await getSql();
+  const [rollup, memberRows] = await Promise.all([
+    scanRollup(
+      userId,
+      span,
+      { codeId: "", campaignId },
+      [...new Set(current.codes.flatMap((code) => configuredRouteKeys(code)))],
+    ),
+    sql.query<Row>(
+      `select c.id, count(s.id)::int as scans, count(s.id) filter (where s.is_unique)::int as uniques
+       from qr_codes c
+       left join scans s on s.code_id = c.id and s.scanned_at >= $3 and s.scanned_at < $4
+       where c.user_id = $1 and c.campaign_id = $2
+       group by c.id`,
+      [userId, campaignId, start, end],
+    ),
+  ]);
+  const counts = new Map(memberRows.map((row) => [str(row.id), { scans: num(row.scans), unique: num(row.uniques) }]));
+  const members: CampaignMemberStat[] = current.codes
+    .map((code) => ({
+      id: code.id,
+      name: code.name,
+      status: code.status,
+      effective: code.effective,
+      scans: counts.get(code.id)?.scans ?? 0,
+      unique: counts.get(code.id)?.unique ?? 0,
+    }))
+    .sort((a, b) => b.scans - a.scans || a.name.localeCompare(b.name));
+  return { ...rollup, name: current.campaign.name, status: current.campaign.status, members };
+}
+
+export async function overview(userId: string, span: ReportWindow = daysWindow(14)) {
   const sql = await getSql();
   const [counts, series, top, devices, expiring, yieldRow, recent, attention, placements, quiet, closedRows] = await Promise.all([
     sql.query<Row>(
@@ -730,6 +918,25 @@ export async function overview(userId: string) {
   ]);
   const distributed = num(yieldRow[0]?.distributed);
   const uniques = num(yieldRow[0]?.uniques);
+  const bounds = windowBounds(span);
+  const prev = windowBounds(previousWindow(span));
+  const [inWindow, before, countryRows] = await Promise.all([
+    sql.query<Row>(
+      `select count(*)::int as scans, count(*) filter (where is_unique)::int as uniques
+       from scans where user_id = $1 and scanned_at >= $2 and scanned_at < $3`,
+      [userId, bounds.start, bounds.end],
+    ),
+    sql.query<Row>(
+      `select count(*)::int as scans from scans where user_id = $1 and scanned_at >= $2 and scanned_at < $3`,
+      [userId, prev.start, prev.end],
+    ),
+    sql.query<Row>(
+      `select country, count(*)::int as scans, count(*) filter (where is_unique)::int as uniques
+       from scans where user_id = $1 and country <> '' and scanned_at >= $2 and scanned_at < $3
+       group by country order by scans desc`,
+      [userId, bounds.start, bounds.end],
+    ),
+  ]);
   const notes: { id: string; name: string; reason: string }[] = [];
   const seen = new Set<string>();
   function note(id: string, name: string, reason: string) {
@@ -763,6 +970,11 @@ export async function overview(userId: string) {
     gatedCodes: num(counts[0]?.gated_codes),
     scans7: num(counts[0]?.scans7),
     unique7: num(counts[0]?.unique7),
+    scans: num(inWindow[0]?.scans),
+    unique: num(inWindow[0]?.uniques),
+    scansPrev: num(before[0]?.scans),
+    window: span,
+    countries: countryRows.map((row) => ({ code: str(row.country), name: countryName(str(row.country)), scans: num(row.scans), unique: num(row.uniques) }) satisfies CountryStat),
     expiringSoon: num(expiring[0]?.count),
     offlineYield: distributed > 0 ? uniques / distributed : null,
     distributed,
@@ -914,6 +1126,14 @@ export async function getTouchpoint(userId: string, id: string) {
   );
   const byKind = outcomes.map((row) => ({ kind: str(row.kind), count: num(row.n) }));
   const closed = byKind.reduce((sum, row) => sum + row.count, 0);
+  const mapped = codes.map(mapCode);
+  const landed = await sql.query<Row>(
+    `select s.route_key as key, count(*)::int as scans, count(*) filter (where s.is_unique)::int as uniques
+     from scans s join qr_codes c on c.id = s.code_id
+     where c.user_id = $1 and c.touchpoint_id = $2 and s.outcome = 'redirect' and s.route_key <> ''
+     group by s.route_key`,
+    [userId, id],
+  );
   return {
     touchpoint: mapTouch(rows[0]),
     drops: drops.map((d) => ({
@@ -923,7 +1143,8 @@ export async function getTouchpoint(userId: string, id: string) {
       note: str(d.note),
       createdAt: iso(d.created_at) ?? "",
     })),
-    codes: codes.map(mapCode),
+    codes: mapped,
+    rules: mergeRules([...new Set(mapped.flatMap((code) => configuredRouteKeys(code)))], landed.map((row) => ({ key: str(row.key), scans: num(row.scans), unique: num(row.uniques) }))),
     outcomes: {
       closed,
       perThousand: rows[0] && num(rows[0].distributed_qty) > 0 ? Math.round((closed / num(rows[0].distributed_qty)) * 1000) : null,
@@ -1221,6 +1442,7 @@ export async function bulkLinks(userId: string, urls: string[]) {
       tracked: true,
       slug: "",
       touchpointId: null,
+      campaignId: null,
       payload,
       design: sanitizeDesign(null),
       iosUrl: "",
@@ -1240,6 +1462,9 @@ export async function bulkLinks(userId: string, urls: string[]) {
       gs1Lot: "",
       gs1Serial: "",
       routes: [],
+      fenceLat: null,
+      fenceLng: null,
+      fenceRadiusM: null,
     });
     if ("error" in result) errors.push(`${url}: ${result.error}`);
     else created.push(result.code);
@@ -1288,6 +1513,7 @@ export async function seedSample(userId: string) {
       tracked: true,
       slug: "",
       touchpointId: harbor.touchpoint.id,
+      campaignId: null,
       payload: { ...emptyPayloadSafe(), url: "https://example.com/harbor-menu" },
       design: base,
       iosUrl: "",
@@ -1307,6 +1533,9 @@ export async function seedSample(userId: string) {
       gs1Lot: "",
       gs1Serial: "",
       routes: [],
+      fenceLat: null,
+      fenceLng: null,
+      fenceRadiusM: null,
     },
     {
       name: "Sample · Guest wifi",
@@ -1314,6 +1543,7 @@ export async function seedSample(userId: string) {
       tracked: true,
       slug: "",
       touchpointId: harbor.touchpoint.id,
+      campaignId: null,
       payload: { ...emptyPayloadSafe(), ssid: "Harbor-Guest", wifiPassword: "market-days", security: "WPA" },
       design: { ...base, fg: "#0f6e56" },
       iosUrl: "",
@@ -1333,6 +1563,9 @@ export async function seedSample(userId: string) {
       gs1Lot: "",
       gs1Serial: "",
       routes: [],
+      fenceLat: null,
+      fenceLng: null,
+      fenceRadiusM: null,
     },
     {
       name: "Sample · Carton reorder",
@@ -1340,6 +1573,7 @@ export async function seedSample(userId: string) {
       tracked: true,
       slug: "",
       touchpointId: carton.touchpoint.id,
+      campaignId: null,
       payload: { ...emptyPayloadSafe(), url: "https://example.com/reorder" },
       design: { ...base, fg: "#b4532a" },
       iosUrl: "",
@@ -1359,6 +1593,9 @@ export async function seedSample(userId: string) {
       gs1Lot: "",
       gs1Serial: "",
       routes: [],
+      fenceLat: null,
+      fenceLng: null,
+      fenceRadiusM: null,
     },
   ];
   const codes: CodeRow[] = [];
@@ -1414,6 +1651,8 @@ export async function recordScan(input: {
   referrer: string;
   locale: string;
   outcome: string;
+  country?: string;
+  routeKey?: string;
 }) {
   const sql = await getSql();
   const gate = await sql.query<Row>(
@@ -1430,8 +1669,8 @@ export async function recordScan(input: {
   const scanId = newId("scan");
   await sql.query(
     `with inserted as (
-       insert into scans (id, code_id, user_id, fingerprint, device, os, browser, referrer, locale, is_unique, outcome)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+       insert into scans (id, code_id, user_id, fingerprint, device, os, browser, referrer, locale, is_unique, outcome, country, route_key)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$14,$15)
        returning id
      )
      update qr_codes set
@@ -1454,6 +1693,8 @@ export async function recordScan(input: {
       input.outcome,
       unique ? 1 : 0,
       towardCap,
+      countryCode(input.country),
+      cleanRouteKey(input.routeKey),
     ],
   );
   return { recorded: true, unique, scanId };
@@ -1515,4 +1756,260 @@ export async function gateToken(passwordHash: string, slug: string) {
 
 export async function verifyGate(password: string, passwordHash: string) {
   return checkPassword(password, passwordHash);
+}
+
+const SHARE_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
+
+function shareToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(24));
+  return [...bytes].map((byte) => SHARE_ALPHABET[byte % SHARE_ALPHABET.length]).join("");
+}
+
+export async function exportScans(userId: string, span: ReportWindow, codeId: string | null) {
+  const sql = await getSql();
+  const { start, end } = windowBounds(span);
+  const rows = await sql.query<Row>(
+    `select s.scanned_at, c.name as symbol, s.device, s.os, s.browser, s.locale, s.outcome, s.country,
+            coalesce((select kind from scan_outcomes o where o.scan_id = s.id), '') as closed
+     from scans s join qr_codes c on c.id = s.code_id
+     where s.user_id = $1 and ($2 = '' or s.code_id = $2) and s.scanned_at >= $3 and s.scanned_at < $4
+     order by s.scanned_at desc
+     limit 5000`,
+    [userId, codeId ?? "", start, end],
+  );
+  const csv = scanCsv(rows.map((row): CsvScan => ({
+    time: iso(row.scanned_at) ?? "",
+    symbol: str(row.symbol),
+    device: str(row.device),
+    os: str(row.os),
+    browser: str(row.browser),
+    language: str(row.locale),
+    outcome: str(row.outcome),
+    closed: str(row.closed),
+    country: str(row.country),
+  })));
+  return { csv, filename: "sleet-scans.csv", truncated: rows.length >= 5000, error: "" };
+}
+
+export async function liveShare(userId: string, subject: string, id: string) {
+  const sql = await getSql();
+  const rows = await sql.query<Row>(
+    `select token from report_shares where user_id = $1 and subject = $2 and subject_id = $3 and revoked_at is null`,
+    [userId, subject, id],
+  );
+  return { token: str(rows[0]?.token) };
+}
+
+export async function openShare(userId: string, subject: string, id: string) {
+  if (subject !== "code" && subject !== "touchpoint") return { error: "Unknown report." };
+  if (subject === "code" && !(await getCode(userId, id))) return { error: "Symbol not found." };
+  if (subject !== "code" && !(await getTouchpoint(userId, id))) return { error: "Touchpoint not found." };
+  const sql = await getSql();
+  await sql.query(
+    `update report_shares set revoked_at = now() where user_id = $1 and subject = $2 and subject_id = $3 and revoked_at is null`,
+    [userId, subject, id],
+  );
+  const token = shareToken();
+  await sql.query(
+    `insert into report_shares (id, user_id, token, subject, subject_id) values ($1,$2,$3,$4,$5)`,
+    [newId("share"), userId, token, subject, id],
+  );
+  return { token };
+}
+
+export async function revokeShare(userId: string, subject: string, id: string) {
+  const sql = await getSql();
+  await sql.query(
+    `update report_shares set revoked_at = now() where user_id = $1 and subject = $2 and subject_id = $3 and revoked_at is null`,
+    [userId, subject, id],
+  );
+  return { revoked: true };
+}
+
+export async function publicReport(token: string) {
+  const sql = await getSql();
+  const rows = await sql.query<Row>(`select user_id, subject, subject_id from report_shares where token = $1 and revoked_at is null`, [token]);
+  const share = rows[0];
+  if (!share) return null;
+  const userId = str(share.user_id);
+  const id = str(share.subject_id);
+  if (str(share.subject) === "touchpoint") {
+    const touch = await getTouchpoint(userId, id);
+    if (!touch) return null;
+    const distributed = touch.touchpoint.distributedQty;
+    return {
+      subject: "touchpoint" as const,
+      name: touch.touchpoint.name,
+      scans: touch.touchpoint.scanCount,
+      unique: touch.touchpoint.uniqueCount,
+      yield: distributed > 0 ? touch.touchpoint.uniqueCount / distributed : null,
+      rules: touch.rules,
+    };
+  }
+  if (str(share.subject) !== "code") return null;
+  const code = await getCode(userId, id);
+  if (!code) return null;
+  const stats = await codeStats(userId, id, daysWindow(30));
+  return {
+    subject: "code" as const,
+    name: code.name,
+    scans: code.scanCount,
+    unique: code.uniqueCount,
+    yield: null,
+    rules: stats.rules,
+  };
+}
+
+export async function latestScan(userId: string, codeId: string) {
+  const sql = await getSql();
+  const rows = await sql.query<Row>(
+    `select s.id, s.scanned_at, o.kind
+     from scans s left join scan_outcomes o on o.scan_id = s.id
+     where s.user_id = $1 and s.code_id = $2 and s.outcome = 'redirect'
+     order by s.scanned_at desc limit 1`,
+    [userId, codeId],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  return { id: str(row.id), scannedAt: iso(row.scanned_at) ?? "", closed: str(row.kind) };
+}
+
+export async function closeLatest(userId: string, codeId: string, kind: string) {
+  const sql = await getSql();
+  const rows = await sql.query<Row>(
+    `select id from scans where user_id = $1 and code_id = $2 and outcome = 'redirect' order by scanned_at desc limit 1`,
+    [userId, codeId],
+  );
+  if (!rows[0]) return { error: "No scan to close." };
+  return closeScan(str(rows[0].id), kind, userId);
+}
+
+export type CampaignRow = {
+  id: string;
+  name: string;
+  status: CampaignStatus;
+  startsAt: string | null;
+  expiresAt: string | null;
+  pausedMessage: string;
+  scheduledMessage: string;
+  expiredMessage: string;
+  fenceLat: number | null;
+  fenceLng: number | null;
+  fenceRadiusM: number | null;
+  members: number;
+  scans: number;
+  uniques: number;
+  closed: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+function mapCampaign(row: Row): CampaignRow {
+  return {
+    id: str(row.id),
+    name: str(row.name),
+    status: str(row.status) === "paused" ? "paused" : "active",
+    startsAt: iso(row.starts_at),
+    expiresAt: iso(row.expires_at),
+    pausedMessage: str(row.paused_message),
+    scheduledMessage: str(row.scheduled_message),
+    expiredMessage: str(row.expired_message),
+    fenceLat: numOrNull(row.fence_lat),
+    fenceLng: numOrNull(row.fence_lng),
+    fenceRadiusM: numOrNull(row.fence_radius_m),
+    members: num(row.members),
+    scans: num(row.scans),
+    uniques: num(row.uniques),
+    closed: num(row.closed),
+    createdAt: iso(row.created_at) ?? "",
+    updatedAt: iso(row.updated_at) ?? "",
+  };
+}
+
+const CAMPAIGN_SELECT = `
+  select g.*,
+    (select count(*)::int from qr_codes c where c.campaign_id = g.id and c.user_id = g.user_id) as members,
+    (select coalesce(sum(scan_count),0)::int from qr_codes c where c.campaign_id = g.id and c.user_id = g.user_id) as scans,
+    (select coalesce(sum(unique_count),0)::int from qr_codes c where c.campaign_id = g.id and c.user_id = g.user_id) as uniques,
+    (select count(*)::int from scan_outcomes o join qr_codes c on c.id = o.code_id where c.campaign_id = g.id and c.user_id = g.user_id) as closed
+  from campaigns g
+`;
+
+export async function listCampaigns(userId: string): Promise<CampaignRow[]> {
+  const sql = await getSql();
+  const rows = await sql.query<Row>(`${CAMPAIGN_SELECT} where g.user_id = $1 order by g.created_at desc`, [userId]);
+  return rows.map(mapCampaign);
+}
+
+export async function getCampaign(userId: string, id: string) {
+  const sql = await getSql();
+  const rows = await sql.query<Row>(`${CAMPAIGN_SELECT} where g.user_id = $1 and g.id = $2`, [userId, id]);
+  if (!rows[0]) return null;
+  const codes = await sql.query<Row>(`${CODE_SELECT} where c.user_id = $1 and c.campaign_id = $2 order by c.created_at desc`, [userId, id]);
+  return { campaign: mapCampaign(rows[0]), codes: codes.map(mapCode) };
+}
+
+export async function createCampaign(userId: string, input: CampaignInput): Promise<{ campaign: CampaignRow } | { error: string }> {
+  const problem = campaignIssue(input);
+  if (problem) return { error: problem };
+  const sql = await getSql();
+  const id = newId("cmp");
+  await sql.query(
+    `insert into campaigns (id, user_id, name, status, starts_at, expires_at, paused_message, scheduled_message, expired_message, fence_lat, fence_lng, fence_radius_m)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+    [
+      id,
+      userId,
+      input.name.trim(),
+      input.status,
+      input.startsAt,
+      input.expiresAt,
+      input.pausedMessage.trim().slice(0, 240),
+      input.scheduledMessage.trim().slice(0, 240),
+      input.expiredMessage.trim().slice(0, 240),
+      input.fenceLat,
+      input.fenceLng,
+      input.fenceRadiusM,
+    ],
+  );
+  const saved = await getCampaign(userId, id);
+  return saved ? { campaign: saved.campaign } : { error: "Could not save the campaign." };
+}
+
+export async function updateCampaign(userId: string, id: string, input: CampaignInput): Promise<{ campaign: CampaignRow } | { error: string }> {
+  const problem = campaignIssue(input);
+  if (problem) return { error: problem };
+  const sql = await getSql();
+  const rows = await sql.query(
+    `update campaigns set name = $3, status = $4, starts_at = $5, expires_at = $6,
+       paused_message = $7, scheduled_message = $8, expired_message = $9,
+       fence_lat = $10, fence_lng = $11, fence_radius_m = $12, updated_at = now()
+     where id = $1 and user_id = $2 returning id`,
+    [
+      id,
+      userId,
+      input.name.trim(),
+      input.status,
+      input.startsAt,
+      input.expiresAt,
+      input.pausedMessage.trim().slice(0, 240),
+      input.scheduledMessage.trim().slice(0, 240),
+      input.expiredMessage.trim().slice(0, 240),
+      input.fenceLat,
+      input.fenceLng,
+      input.fenceRadiusM,
+    ],
+  );
+  if (!rows.length) return { error: "Campaign not found." };
+  const saved = await getCampaign(userId, id);
+  return saved ? { campaign: saved.campaign } : { error: "Campaign not found." };
+}
+
+export async function deleteCampaign(userId: string, id: string): Promise<{ deleted: true } | { error: string }> {
+  const sql = await getSql();
+  const members = await sql.query<Row>(`select count(*)::int as n from qr_codes where campaign_id = $1 and user_id = $2`, [id, userId]);
+  if (num(members[0]?.n) > 0) return { error: "Remove its symbols before deleting the campaign." };
+  const rows = await sql.query(`delete from campaigns where id = $1 and user_id = $2 returning id`, [id, userId]);
+  if (!rows.length) return { error: "Campaign not found." };
+  return { deleted: true as const };
 }

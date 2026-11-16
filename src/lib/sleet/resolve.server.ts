@@ -1,8 +1,10 @@
 import { env } from "@/lib/env.server";
 import { gateToken, getCodeByGs1, getCodeBySlug, markExpired, recentDeniedCount, recordScan, upgradeGatePassword, verifiedDomainOwner, verifyGate } from "./data.server";
 import { deferAfterResponse, emitEvent } from "./hooks.server";
-import { httpRedirect } from "./rules";
+import { httpRedirect, chooseRoute } from "./rules";
 import { canonicalLinkType, linkTypeVoc, parseGs1Path } from "./gs1";
+import { activeFence, insideFence } from "./geo";
+import { countryCode } from "./report";
 import { regionFromAcceptLanguage } from "./market";
 import { attachScanToken } from "./scan-token";
 import { runWebhookWorkerTick } from "./worker.server";
@@ -185,6 +187,8 @@ export async function handleResolve(request: Request): Promise<Response> {
   }
 
   const fp = await fingerprint(code.id, request);
+  const region = coarseRegion(request);
+  const country = countryCode(region);
   const meta = {
     codeId: code.id,
     userId: code.userId,
@@ -194,10 +198,11 @@ export async function handleResolve(request: Request): Promise<Response> {
     browser: ua.browser,
     referrer: request.headers.get("referer") ?? "",
     locale: localeOf(request.headers.get("accept-language")),
+    country,
   };
 
-  async function log(outcome: string) {
-    const result = await recordScan({ ...meta, outcome });
+  async function log(outcome: string, routeKey = "") {
+    const result = await recordScan({ ...meta, outcome, routeKey });
     if (!result.recorded) return result;
     await emitEvent(code!.userId, "scan.recorded", {
       code_id: code!.id,
@@ -207,6 +212,8 @@ export async function handleResolve(request: Request): Promise<Response> {
       device: ua.device,
       os: ua.os,
       browser: ua.browser,
+      country,
+      route_key: routeKey,
       is_unique: result.unique,
       scan_id: result.scanId,
     }, request);
@@ -214,7 +221,7 @@ export async function handleResolve(request: Request): Promise<Response> {
   }
 
   if (code.effective !== "active") {
-    if (code.effective === "expired" && code.status === "active") {
+    if (code.effective === "expired" && code.status === "active" && !code.blockedByCampaign) {
       const flipped = await markExpired(code.userId, code.id);
       if (flipped) {
         await emitEvent(code.userId, "code.expired", { code_id: code.id, slug: code.slug, name: code.name }, request);
@@ -222,9 +229,9 @@ export async function handleResolve(request: Request): Promise<Response> {
     }
     await log(code.effective);
     const copy: Record<string, string> = {
-      paused: "The owner paused this code. The print can stay up — the destination will not open until it is resumed.",
-      expired: code.expiredMessage || "This code is no longer active.",
-      scheduled: "This code is not live yet.",
+      paused: (code.blockedByCampaign && code.campaignMessage) || "The owner paused this code. The print can stay up — the destination will not open until it is resumed.",
+      expired: code.expiredMessage || (code.blockedByCampaign ? code.campaignMessage : "") || "This code is no longer active.",
+      scheduled: (code.blockedByCampaign && code.campaignMessage) || "This code is not live yet.",
       archived: "This code has been retired.",
     };
     return page({
@@ -235,32 +242,60 @@ export async function handleResolve(request: Request): Promise<Response> {
     });
   }
 
+  const gate = activeFence(
+    { lat: code.fenceLat, lng: code.fenceLng, radiusM: code.fenceRadiusM },
+    { lat: code.campaignFenceLat, lng: code.campaignFenceLng, radiusM: code.campaignFenceRadiusM },
+  );
+  let fenceOpen = !gate;
+
   if (request.method === "POST") {
-    const denied = await recentDeniedCount(code.id, fp);
-    if (denied >= 8) {
-      return passwordForm("Too many attempts. Wait fifteen minutes and try again.", 429);
-    }
     const form = await request.formData().catch(() => null);
-    const password = String(form?.get("password") ?? "");
-    const ok = await verifyGate(password, code.passwordHash);
-    if (!ok) {
-      await log("denied");
-      return passwordForm("That password is not right.");
+    if (form?.get("fence") === "1") {
+      if (code.hasPassword) {
+        const token = readCookie(request.headers.get("cookie"), `sleet_pass_${code.slug}`);
+        const expected = await gateToken(code.passwordHash, code.slug);
+        if (!token || !safeEqual(token, expected)) {
+          await log("challenge");
+          return passwordForm("");
+        }
+      }
+      if (form.get("denied") === "1") {
+        await log("outside");
+        return fenceMiss("Location was not shared, so the destination stays closed.");
+      }
+      const lat = Number(form.get("lat"));
+      const lng = Number(form.get("lng"));
+      if (!gate || !Number.isFinite(lat) || !Number.isFinite(lng) || !insideFence({ lat, lng }, gate.fence)) {
+        await log("outside");
+        return fenceMiss("This code does not open from here.");
+      }
+      fenceOpen = true;
+    } else {
+      const denied = await recentDeniedCount(code.id, fp);
+      if (denied >= 8) {
+        return passwordForm("Too many attempts. Wait fifteen minutes and try again.", 429);
+      }
+      const password = String(form?.get("password") ?? "");
+      const ok = await verifyGate(password, code.passwordHash);
+      if (!ok) {
+        await log("denied");
+        return passwordForm("That password is not right.");
+      }
+      const hash = passwordNeedsUpgrade(code.passwordHash)
+        ? await upgradeGatePassword(code.userId, code.id, password)
+        : code.passwordHash;
+      const token = await gateToken(hash, code.slug);
+      const headers = new Headers({
+        location: url.pathname,
+        "cache-control": "no-store",
+      });
+      const secure = url.protocol === "https:" ? "; Secure" : "";
+      headers.append(
+        "set-cookie",
+        `sleet_pass_${code.slug}=${encodeURIComponent(token)}; HttpOnly; Path=${gs1 ? url.pathname : `/r/${code.slug}`}; SameSite=Lax; Max-Age=86400${secure}`,
+      );
+      return new Response(null, { status: 303, headers });
     }
-    const hash = passwordNeedsUpgrade(code.passwordHash)
-      ? await upgradeGatePassword(code.userId, code.id, password)
-      : code.passwordHash;
-    const token = await gateToken(hash, code.slug);
-    const headers = new Headers({
-      location: url.pathname,
-      "cache-control": "no-store",
-    });
-    const secure = url.protocol === "https:" ? "; Secure" : "";
-    headers.append(
-      "set-cookie",
-      `sleet_pass_${code.slug}=${encodeURIComponent(token)}; HttpOnly; Path=${gs1 ? url.pathname : `/r/${code.slug}`}; SameSite=Lax; Max-Age=86400${secure}`,
-    );
-    return new Response(null, { status: 303, headers });
   }
 
   if (code.hasPassword) {
@@ -276,19 +311,21 @@ export async function handleResolve(request: Request): Promise<Response> {
     return linkset(code, url.href.split("?")[0] ?? url.href);
   }
 
+  if (!fenceOpen) return fenceAsk();
+
   if (code.kind === "link" || code.kind === "smart" || code.kind === "gs1") {
     const linkType = code.kind === "gs1" ? canonicalLinkType(url.searchParams.get("linkType") ?? "") || "gs1:pip" : "";
-    const dest = httpRedirect(code, ua, utm, {
+    const choice = chooseRoute(code, ua, utm, {
       lang: coarseLang(request),
-      region: coarseRegion(request),
+      region,
       linkType,
     });
-    if (!dest) {
+    if (!choice.dest) {
       await log("invalid");
       return page({ kicker: "Sleet", title: "No destination", body: "<p>This symbol does not have a valid link for this device.</p>", status: 422 });
     }
-    const logged = await log("redirect");
-    const location = logged.scanId ? attachScanToken(dest, logged.scanId) : dest;
+    const logged = await log("redirect", choice.key);
+    const location = logged.scanId ? attachScanToken(choice.dest, logged.scanId) : choice.dest;
     return redirect(location);
   }
 
@@ -320,6 +357,43 @@ function linkset(code: { routes: { linkType: string; url: string; lang: string; 
   return new Response(JSON.stringify({ linkset: [entry] }), {
     status: 200,
     headers: { "content-type": "application/linkset+json; charset=utf-8", "cache-control": "no-store" },
+  });
+}
+
+function fenceAsk(error = ""): Response {
+  return page({
+    kicker: "Area",
+    title: "This code checks where you are",
+    body: `${error ? `<p class="err">${escapeHtml(error)}</p>` : "<p>The destination stays closed until this phone is inside the area. The location is checked and then discarded. It is not stored.</p>"}
+      <form id="fence" method="post">
+        <input type="hidden" name="fence" value="1" />
+        <input type="hidden" name="lat" />
+        <input type="hidden" name="lng" />
+        <input type="hidden" name="denied" value="" />
+        <p><button type="button" id="ask">Share location</button></p>
+      </form>
+      <script>
+        document.getElementById("ask").addEventListener("click", function () {
+          var form = document.getElementById("fence");
+          if (!navigator.geolocation) { form.denied.value = "1"; form.submit(); return; }
+          navigator.geolocation.getCurrentPosition(function (pos) {
+            form.lat.value = String(pos.coords.latitude);
+            form.lng.value = String(pos.coords.longitude);
+            form.submit();
+          }, function () {
+            form.denied.value = "1";
+            form.submit();
+          }, { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 });
+        });
+      </script>`,
+  });
+}
+
+function fenceMiss(message: string): Response {
+  return page({
+    kicker: "Area",
+    title: "Outside the area",
+    body: `<p>${escapeHtml(message)}</p>`,
   });
 }
 

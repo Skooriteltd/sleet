@@ -1,11 +1,12 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button, Input, Pill, Textarea, statusTone } from "@/components/ui";
 import { RedirectToSignIn } from "@/lib/auth/gates";
-import { fetchCodes, importLinks, loadSample } from "@/lib/sleet/fns";
+import { fetchCodes, fetchSettings, importLinks, loadSample } from "@/lib/sleet/fns";
 import { KIND_LABEL, publicPath, symbolPath, type Kind } from "@/lib/sleet/model";
+import { printMark } from "@/lib/sleet/print";
 
 export const Route = createFileRoute("/app/codes/")({
   validateSearch: (search: Record<string, unknown>): { q: string } => ({
@@ -42,6 +43,7 @@ function CodesPage() {
     queryFn: ({ pageParam }) => fetchCodes({ data: { cursor: pageParam || undefined, q: filter } }),
     getNextPageParam: (last) => last.nextCursor ?? undefined,
   });
+  const settings = useQuery({ queryKey: ["settings"], queryFn: () => fetchSettings() });
 
   if (query.isLoading) return <p className="text-sm text-muted">Loading symbols…</p>;
   if (query.error) {
@@ -94,8 +96,13 @@ function CodesPage() {
     await queryClient.invalidateQueries({ queryKey: ["touchpoints"] });
   }
 
+  const stored = settings.data?.domainStatus ?? "none";
+  const host = stored === "verified" && settings.data?.domainHost ? `https://${settings.data.domainHost}` : "";
+  const domainStatus = host ? "verified" : stored === "pending" ? "pending" : "none";
+
   async function copyLink(code: { slug: string; kind: Kind; gtin: string; gs1Lot: string; gs1Serial: string }) {
-    await navigator.clipboard.writeText(publicPath(symbolPath(code)));
+    const path = symbolPath(code);
+    await navigator.clipboard.writeText(host ? `${host}${path}` : publicPath(path));
     setCopied(code.slug);
   }
 
@@ -161,7 +168,9 @@ function CodesPage() {
               </tr>
             </thead>
             <tbody>
-              {filtered.map((code) => (
+              {filtered.map((code) => {
+                const mark = printMark({ tracked: code.tracked, domainStatus });
+                return (
                 <tr key={code.id} className="border-t border-line">
                   <td className="px-3 py-3">
                     <Link to="/app/codes/$codeId" params={{ codeId: code.id }} className="font-medium">
@@ -174,7 +183,10 @@ function CodesPage() {
                   <td className="px-3 py-3 text-xs text-ink-soft">
                     <Rules code={code} />
                   </td>
-                  <td className="px-3 py-3"><Pill tone={statusTone(code.effective)}>{code.effective.replace("_", " ")}</Pill></td>
+                  <td className="px-3 py-3">
+                    <Pill tone={statusTone(code.effective)}>{code.effective.replace("_", " ")}</Pill>
+                    <span className="ml-2"><Pill tone={mark.ready ? "signal" : "copper"}>{mark.title}</Pill></span>
+                  </td>
                   <td className="px-3 py-3 tabular-nums">
                     {code.scanCount}
                     <span className="text-muted"> / {code.uniqueCount}</span>
@@ -188,7 +200,8 @@ function CodesPage() {
                     ) : null}
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
           {filtered.length === 0 ? <p className="p-4 text-sm text-muted">Nothing in this view. Try All.</p> : null}

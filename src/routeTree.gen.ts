@@ -17,10 +17,14 @@ import { Route as AppIndexRouteImport } from './routes/app/index'
 import { Route as AppDevelopersRouteImport } from './routes/app/developers'
 import { Route as AppWebhooksRouteImport } from './routes/app/webhooks'
 import { Route as RSlugRouteImport } from './routes/r/$slug'
+import { Route as ShareTokenRouteImport } from './routes/share/$token'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
 import { Route as ApiCronWebhooksRouteImport } from './routes/api/cron/webhooks'
+import { Route as ApiSleetHostRouteImport } from './routes/api/sleet/host'
 import { Route as ApiV1IndexRouteImport } from './routes/api/v1/index'
 import { Route as ApiV1SplatRouteImport } from './routes/api/v1/$'
+import { Route as AppCampaignsIndexRouteImport } from './routes/app/campaigns/index'
+import { Route as AppCampaignsCampaignIdRouteImport } from './routes/app/campaigns/$campaignId'
 import { Route as AppCodesIndexRouteImport } from './routes/app/codes/index'
 import { Route as AppCodesCodeIdRouteImport } from './routes/app/codes/$codeId'
 import { Route as AppCodesNewRouteImport } from './routes/app/codes/new'
@@ -67,6 +71,11 @@ const RSlugRoute = RSlugRouteImport.update({
   path: '/r/$slug',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ShareTokenRoute = ShareTokenRouteImport.update({
+  id: '/share/$token',
+  path: '/share/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
   id: '/api/auth/$',
   path: '/api/auth/$',
@@ -75,6 +84,11 @@ const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
 const ApiCronWebhooksRoute = ApiCronWebhooksRouteImport.update({
   id: '/api/cron/webhooks',
   path: '/api/cron/webhooks',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiSleetHostRoute = ApiSleetHostRouteImport.update({
+  id: '/api/sleet/host',
+  path: '/api/sleet/host',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiV1IndexRoute = ApiV1IndexRouteImport.update({
@@ -86,6 +100,16 @@ const ApiV1SplatRoute = ApiV1SplatRouteImport.update({
   id: '/api/v1/$',
   path: '/api/v1/$',
   getParentRoute: () => rootRouteImport,
+} as any)
+const AppCampaignsIndexRoute = AppCampaignsIndexRouteImport.update({
+  id: '/campaigns/',
+  path: '/campaigns/',
+  getParentRoute: () => AppRouteRoute,
+} as any)
+const AppCampaignsCampaignIdRoute = AppCampaignsCampaignIdRouteImport.update({
+  id: '/campaigns/$campaignId',
+  path: '/campaigns/$campaignId',
+  getParentRoute: () => AppRouteRoute,
 } as any)
 const AppCodesIndexRoute = AppCodesIndexRouteImport.update({
   id: '/codes/',
@@ -122,14 +146,18 @@ export interface FileRoutesByFullPath {
   '/app/developers': typeof AppDevelopersRoute
   '/app/webhooks': typeof AppWebhooksRoute
   '/r/$slug': typeof RSlugRoute
+  '/share/$token': typeof ShareTokenRoute
   '/app/': typeof AppIndexRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/cron/webhooks': typeof ApiCronWebhooksRoute
+  '/api/sleet/host': typeof ApiSleetHostRoute
   '/api/v1/$': typeof ApiV1SplatRoute
+  '/app/campaigns/$campaignId': typeof AppCampaignsCampaignIdRoute
   '/app/codes/$codeId': typeof AppCodesCodeIdRoute
   '/app/codes/new': typeof AppCodesNewRoute
   '/app/touchpoints/$touchpointId': typeof AppTouchpointsTouchpointIdRoute
   '/api/v1/': typeof ApiV1IndexRoute
+  '/app/campaigns/': typeof AppCampaignsIndexRoute
   '/app/codes/': typeof AppCodesIndexRoute
   '/app/touchpoints/': typeof AppTouchpointsIndexRoute
 }
@@ -140,14 +168,18 @@ export interface FileRoutesByTo {
   '/app/developers': typeof AppDevelopersRoute
   '/app/webhooks': typeof AppWebhooksRoute
   '/r/$slug': typeof RSlugRoute
+  '/share/$token': typeof ShareTokenRoute
   '/app': typeof AppIndexRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/cron/webhooks': typeof ApiCronWebhooksRoute
+  '/api/sleet/host': typeof ApiSleetHostRoute
   '/api/v1/$': typeof ApiV1SplatRoute
+  '/app/campaigns/$campaignId': typeof AppCampaignsCampaignIdRoute
   '/app/codes/$codeId': typeof AppCodesCodeIdRoute
   '/app/codes/new': typeof AppCodesNewRoute
   '/app/touchpoints/$touchpointId': typeof AppTouchpointsTouchpointIdRoute
   '/api/v1': typeof ApiV1IndexRoute
+  '/app/campaigns': typeof AppCampaignsIndexRoute
   '/app/codes': typeof AppCodesIndexRoute
   '/app/touchpoints': typeof AppTouchpointsIndexRoute
 }
@@ -160,14 +192,18 @@ export interface FileRoutesById {
   '/app/developers': typeof AppDevelopersRoute
   '/app/webhooks': typeof AppWebhooksRoute
   '/r/$slug': typeof RSlugRoute
+  '/share/$token': typeof ShareTokenRoute
   '/app/': typeof AppIndexRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/cron/webhooks': typeof ApiCronWebhooksRoute
+  '/api/sleet/host': typeof ApiSleetHostRoute
   '/api/v1/$': typeof ApiV1SplatRoute
+  '/app/campaigns/$campaignId': typeof AppCampaignsCampaignIdRoute
   '/app/codes/$codeId': typeof AppCodesCodeIdRoute
   '/app/codes/new': typeof AppCodesNewRoute
   '/app/touchpoints/$touchpointId': typeof AppTouchpointsTouchpointIdRoute
   '/api/v1/': typeof ApiV1IndexRoute
+  '/app/campaigns/': typeof AppCampaignsIndexRoute
   '/app/codes/': typeof AppCodesIndexRoute
   '/app/touchpoints/': typeof AppTouchpointsIndexRoute
 }
@@ -181,14 +217,18 @@ export interface FileRouteTypes {
     | '/app/developers'
     | '/app/webhooks'
     | '/r/$slug'
+    | '/share/$token'
     | '/app/'
     | '/api/auth/$'
     | '/api/cron/webhooks'
+    | '/api/sleet/host'
     | '/api/v1/$'
+    | '/app/campaigns/$campaignId'
     | '/app/codes/$codeId'
     | '/app/codes/new'
     | '/app/touchpoints/$touchpointId'
     | '/api/v1/'
+    | '/app/campaigns/'
     | '/app/codes/'
     | '/app/touchpoints/'
   fileRoutesByTo: FileRoutesByTo
@@ -199,14 +239,18 @@ export interface FileRouteTypes {
     | '/app/developers'
     | '/app/webhooks'
     | '/r/$slug'
+    | '/share/$token'
     | '/app'
     | '/api/auth/$'
     | '/api/cron/webhooks'
+    | '/api/sleet/host'
     | '/api/v1/$'
+    | '/app/campaigns/$campaignId'
     | '/app/codes/$codeId'
     | '/app/codes/new'
     | '/app/touchpoints/$touchpointId'
     | '/api/v1'
+    | '/app/campaigns'
     | '/app/codes'
     | '/app/touchpoints'
   id:
@@ -218,14 +262,18 @@ export interface FileRouteTypes {
     | '/app/developers'
     | '/app/webhooks'
     | '/r/$slug'
+    | '/share/$token'
     | '/app/'
     | '/api/auth/$'
     | '/api/cron/webhooks'
+    | '/api/sleet/host'
     | '/api/v1/$'
+    | '/app/campaigns/$campaignId'
     | '/app/codes/$codeId'
     | '/app/codes/new'
     | '/app/touchpoints/$touchpointId'
     | '/api/v1/'
+    | '/app/campaigns/'
     | '/app/codes/'
     | '/app/touchpoints/'
   fileRoutesById: FileRoutesById
@@ -236,8 +284,10 @@ export interface RootRouteChildren {
   LoginRoute: typeof LoginRoute
   R01SplatRoute: typeof R01SplatRoute
   RSlugRoute: typeof RSlugRoute
+  ShareTokenRoute: typeof ShareTokenRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
   ApiCronWebhooksRoute: typeof ApiCronWebhooksRoute
+  ApiSleetHostRoute: typeof ApiSleetHostRoute
   ApiV1SplatRoute: typeof ApiV1SplatRoute
   ApiV1IndexRoute: typeof ApiV1IndexRoute
 }
@@ -300,6 +350,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof RSlugRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/share/$token': {
+      id: '/share/$token'
+      path: '/share/$token'
+      fullPath: '/share/$token'
+      preLoaderRoute: typeof ShareTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/auth/$': {
       id: '/api/auth/$'
       path: '/api/auth/$'
@@ -312,6 +369,13 @@ declare module '@tanstack/react-router' {
       path: '/api/cron/webhooks'
       fullPath: '/api/cron/webhooks'
       preLoaderRoute: typeof ApiCronWebhooksRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/sleet/host': {
+      id: '/api/sleet/host'
+      path: '/api/sleet/host'
+      fullPath: '/api/sleet/host'
+      preLoaderRoute: typeof ApiSleetHostRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/v1/': {
@@ -327,6 +391,20 @@ declare module '@tanstack/react-router' {
       fullPath: '/api/v1/$'
       preLoaderRoute: typeof ApiV1SplatRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/app/campaigns/': {
+      id: '/app/campaigns/'
+      path: '/campaigns'
+      fullPath: '/app/campaigns/'
+      preLoaderRoute: typeof AppCampaignsIndexRouteImport
+      parentRoute: typeof AppRouteRoute
+    }
+    '/app/campaigns/$campaignId': {
+      id: '/app/campaigns/$campaignId'
+      path: '/campaigns/$campaignId'
+      fullPath: '/app/campaigns/$campaignId'
+      preLoaderRoute: typeof AppCampaignsCampaignIdRouteImport
+      parentRoute: typeof AppRouteRoute
     }
     '/app/codes/': {
       id: '/app/codes/'
@@ -370,9 +448,11 @@ interface AppRouteRouteChildren {
   AppDevelopersRoute: typeof AppDevelopersRoute
   AppWebhooksRoute: typeof AppWebhooksRoute
   AppIndexRoute: typeof AppIndexRoute
+  AppCampaignsCampaignIdRoute: typeof AppCampaignsCampaignIdRoute
   AppCodesCodeIdRoute: typeof AppCodesCodeIdRoute
   AppCodesNewRoute: typeof AppCodesNewRoute
   AppTouchpointsTouchpointIdRoute: typeof AppTouchpointsTouchpointIdRoute
+  AppCampaignsIndexRoute: typeof AppCampaignsIndexRoute
   AppCodesIndexRoute: typeof AppCodesIndexRoute
   AppTouchpointsIndexRoute: typeof AppTouchpointsIndexRoute
 }
@@ -381,9 +461,11 @@ const AppRouteRouteChildren: AppRouteRouteChildren = {
   AppDevelopersRoute: AppDevelopersRoute,
   AppWebhooksRoute: AppWebhooksRoute,
   AppIndexRoute: AppIndexRoute,
+  AppCampaignsCampaignIdRoute: AppCampaignsCampaignIdRoute,
   AppCodesCodeIdRoute: AppCodesCodeIdRoute,
   AppCodesNewRoute: AppCodesNewRoute,
   AppTouchpointsTouchpointIdRoute: AppTouchpointsTouchpointIdRoute,
+  AppCampaignsIndexRoute: AppCampaignsIndexRoute,
   AppCodesIndexRoute: AppCodesIndexRoute,
   AppTouchpointsIndexRoute: AppTouchpointsIndexRoute,
 }
@@ -398,8 +480,10 @@ const rootRouteChildren: RootRouteChildren = {
   LoginRoute: LoginRoute,
   R01SplatRoute: R01SplatRoute,
   RSlugRoute: RSlugRoute,
+  ShareTokenRoute: ShareTokenRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
   ApiCronWebhooksRoute: ApiCronWebhooksRoute,
+  ApiSleetHostRoute: ApiSleetHostRoute,
   ApiV1SplatRoute: ApiV1SplatRoute,
   ApiV1IndexRoute: ApiV1IndexRoute,
 }

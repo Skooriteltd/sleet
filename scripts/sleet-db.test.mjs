@@ -42,6 +42,9 @@ describe("sleet database", () => {
         gs1Lot: "",
         gs1Serial: "",
         routes: [],
+        fenceLat: null,
+        fenceLng: null,
+        fenceRadiusM: null,
       });
 
       const first = await data.createCodeForUser(user, input("ledger-a"));
@@ -155,6 +158,127 @@ describe("sleet database", () => {
       const converted = await data.createWebhook(user, "https://example.com/sleet", ["scan.converted"]);
       assert.equal(converted.error, undefined);
       assert.deepEqual(converted.webhook.events, ["scan.converted"]);
+
+      const routed = await data.recordScan({
+        codeId: code.id,
+        userId: user,
+        fingerprint: "fp-route",
+        device: "mobile",
+        os: "iOS",
+        browser: "Safari",
+        referrer: "",
+        locale: "fr-FR",
+        outcome: "redirect",
+        country: "fr",
+        routeKey: "ios",
+      });
+      assert.equal(routed.recorded, true);
+      await data.recordScan({
+        codeId: code.id,
+        userId: user,
+        fingerprint: "fp-city",
+        device: "desktop",
+        os: "macOS",
+        browser: "Chrome",
+        referrer: "https://secret.example/person",
+        locale: "en",
+        outcome: "redirect",
+        country: "Berlin",
+        routeKey: "not a route",
+      });
+      const scans = await data.listScans(user, code.id, { limit: 10 });
+      const ios = scans.scans.find((row) => row.routeKey === "ios");
+      const city = scans.scans.find((row) => row.os === "macOS");
+      assert.equal(ios.country, "FR");
+      assert.equal(city.country, "");
+      assert.equal(city.routeKey, "");
+      const window = (await server.ssrLoadModule("/src/lib/sleet/window.ts")).daysWindow(30);
+      const stats = await data.codeStats(user, code.id, window);
+      assert.equal(stats.rules.some((row) => row.key === "ios" && row.scans >= 1), true);
+      const csv = await data.exportScans(user, window, code.id);
+      assert.match(csv.csv, /^time,symbol,device,os,browser,language,outcome,closed,country/);
+      assert.equal(csv.csv.includes("fp-"), false);
+      assert.equal(csv.csv.includes("Berlin"), false);
+      assert.equal(csv.csv.includes("secret.example"), false);
+      assert.match(csv.csv, /,FR/);
+      const opened = await data.openShare(user, "code", code.id);
+      assert.match(opened.token, /^[abcdefghjkmnpqrstuvwxyz23456789]{24}$/);
+      const report = await data.publicReport(opened.token);
+      assert.equal(report.name, code.name);
+      assert.equal(JSON.stringify(report).includes("brand.example"), false);
+      assert.equal((await data.openShare(other, "code", code.id)).error, "Symbol not found.");
+      await data.revokeShare(user, "code", code.id);
+      assert.equal(await data.publicReport(opened.token), null);
+
+      const closed = await data.closeLatest(user, code.id, "signup");
+      assert.equal(closed.created, true);
+      assert.equal(closed.kind, "signup");
+      const kept = await data.closeLatest(user, code.id, "review");
+      assert.equal(kept.created, false);
+      assert.equal(kept.kind, "signup");
+      assert.match((await data.closeLatest(user, "missing", "review")).error, /No scan/);
+
+      const campaign = await data.createCampaign(user, {
+        name: "Spring",
+        status: "active",
+        startsAt: null,
+        expiresAt: "2020-01-01T00:00:00Z",
+        pausedMessage: "",
+        scheduledMessage: "",
+        expiredMessage: "The season ended.",
+        fenceLat: null,
+        fenceLng: null,
+        fenceRadiusM: null,
+      });
+      assert.equal(campaign.error, undefined);
+      const member = await data.createCodeForUser(user, { ...input("campaign-member"), scanLimit: null });
+      assert.equal("code" in member, true);
+      const joined = await data.updateCodeForUser(user, member.code.id, { ...input("campaign-member"), scanLimit: null, slug: member.code.slug, campaignId: campaign.campaign.id });
+      assert.equal(joined.code.effective, "expired");
+      assert.equal(joined.code.blockedByCampaign, true);
+      assert.equal(joined.code.campaignMessage, "The season ended.");
+      const paused = await data.updateCampaign(user, campaign.campaign.id, {
+        name: "Spring",
+        status: "paused",
+        startsAt: null,
+        expiresAt: null,
+        pausedMessage: "This flight is grounded.",
+        scheduledMessage: "",
+        expiredMessage: "",
+        fenceLat: 6.45,
+        fenceLng: 3.4,
+        fenceRadiusM: 200,
+      });
+      assert.equal(paused.campaign.status, "paused");
+      const held = await data.getCode(user, member.code.id);
+      assert.equal(held.effective, "paused");
+      assert.equal(held.campaignMessage, "This flight is grounded.");
+      assert.equal(held.fenceRadiusM, null);
+      assert.equal(held.campaignFenceRadiusM, 200);
+      await data.recordScan({
+        codeId: member.code.id,
+        userId: user,
+        fingerprint: "fp-campaign",
+        device: "mobile",
+        os: "Android",
+        browser: "Chrome",
+        referrer: "",
+        locale: "en-NG",
+        outcome: "redirect",
+        country: "NG",
+        routeKey: "default",
+      });
+      const campaignReport = await data.campaignStats(user, campaign.campaign.id, window);
+      assert.equal(campaignReport.totals.scans >= 1, true);
+      assert.equal(campaignReport.series.length, window.days);
+      assert.equal(campaignReport.members.some((row) => row.id === member.code.id && row.scans >= 1), true);
+      assert.equal(campaignReport.countries.some((row) => row.code === "NG"), true);
+      const symbol = await data.codeStats(user, member.code.id, window);
+      assert.equal(symbol.totals.scans, campaignReport.members.find((row) => row.id === member.code.id).scans);
+      const stillFull = await data.deleteCampaign(user, campaign.campaign.id);
+      assert.match(stillFull.error, /symbols/);
+      await data.updateCodeForUser(user, member.code.id, { ...input("campaign-member"), scanLimit: null, slug: member.code.slug, campaignId: null });
+      assert.equal((await data.deleteCampaign(user, campaign.campaign.id)).deleted, true);
     } finally {
       await server.close();
     }

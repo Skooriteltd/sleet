@@ -1,18 +1,25 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { formatDistanceToNow } from "date-fns";
+import { CountryList, ExportScans, WindowBar, windowLabel } from "@/components/studio/report";
 import { ScanChart } from "@/components/studio/chart";
 import { Button, Pill } from "@/components/ui";
 import { RedirectToSignIn } from "@/lib/auth/gates";
 import { fetchOverview, loadSample } from "@/lib/sleet/fns";
 import { isKind, symbolPath } from "@/lib/sleet/model";
+import { reportWindow } from "@/lib/sleet/window";
 import { useState } from "react";
 
 export const Route = createFileRoute("/app/")({ component: OverviewPage });
 
 function OverviewPage() {
   const queryClient = useQueryClient();
-  const query = useQuery({ queryKey: ["overview"], queryFn: () => fetchOverview() });
+  const [span, setSpan] = useState(() => reportWindow({ preset: "30" }));
+  const query = useQuery({
+    queryKey: ["overview", span.from, span.to],
+    queryFn: () => fetchOverview({ data: { preset: span.preset, from: span.from, to: span.to } }),
+    placeholderData: keepPreviousData,
+  });
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   if (query.isLoading) return <p className="text-sm text-muted">Loading the ledger…</p>;
@@ -20,9 +27,7 @@ function OverviewPage() {
   const data = query.data;
   if (!data) return null;
 
-  const prior = sum(data.series.slice(0, 7));
-  const recent = sum(data.series.slice(7));
-  const uniqueRate = data.scans7 > 0 ? Math.round((data.unique7 / data.scans7) * 100) : 0;
+  const uniqueRate = data.scans > 0 ? Math.round((data.unique / data.scans) * 100) : 0;
   const yieldLabel = data.offlineYield == null ? "—" : `${Math.round(data.offlineYield * 1000) / 10}%`;
   const empty = data.totalCodes === 0;
   const deviceMax = Math.max(1, ...data.devices.map((row) => row.count));
@@ -47,12 +52,16 @@ function OverviewPage() {
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="font-mono text-xs tracking-widest text-signal">LEDGER</p>
-          <h1 className="mt-2 font-display text-4xl">Fourteen days in market</h1>
-          <p className="mt-2 text-sm text-ink-soft">Yield is unique scans divided by pieces put out. A homepage destination is the weak kind.</p>
+          <h1 className="mt-2 font-display text-4xl">{windowLabel(span)}</h1>
+          <p className="mt-2 text-sm text-ink-soft">Yield is unique scans divided by pieces put out, for the whole run. A homepage destination is the weak kind.</p>
         </div>
-        <Link to="/app/codes/new" className="inline-flex h-11 items-center rounded-md bg-signal px-4 text-sm font-medium text-signal-ink">
-          New symbol
-        </Link>
+        <div className="flex flex-wrap items-center gap-3">
+          <WindowBar span={span} onChange={setSpan} />
+          {empty ? null : <ExportScans span={span} />}
+          <Link to="/app/codes/new" className="inline-flex h-11 items-center rounded-md bg-signal px-4 text-sm font-medium text-signal-ink">
+            New symbol
+          </Link>
+        </div>
       </div>
 
       {empty ? (
@@ -74,14 +83,14 @@ function OverviewPage() {
       ) : null}
 
       <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Stat label="Scans, 7 days" value={String(data.scans7)} hint={compare(recent.scans, prior.scans)} />
-        <Stat label="Unique rate" value={`${uniqueRate}%`} hint={`${data.unique7} unique of ${data.scans7}`} />
+        <Stat label="Scans" value={String(data.scans)} hint={compare(data.scans, data.scansPrev, data.window.days)} />
+        <Stat label="Unique rate" value={`${uniqueRate}%`} hint={`${data.unique} unique of ${data.scans}`} />
         <Stat label="Live symbols" value={String(data.activeCodes)} hint={`${data.totalCodes} in the workspace`} />
         <Stat label="Offline yield" value={yieldLabel} hint={data.distributed ? `${data.distributed} pieces distributed` : "Log a drop to measure"} />
       </dl>
 
       <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Health label="Closed, 7 days" value={closed.total} detail={closed.detail} />
+        <Health label="Closed" value={closed.total} detail={closed.detail} />
         <Health label="Paused" value={data.pausedCodes} detail="Held until you resume them" />
         <Health label="Password gates" value={data.gatedCodes} detail="Denied scans do not burn the cap" />
         <Health label="Expiring this week" value={data.expiringSoon} detail="Reprint or extend before they go dark" />
@@ -123,7 +132,7 @@ function OverviewPage() {
           <ScanChart data={data.series} />
         </section>
         <section className="border border-line bg-surface p-4 md:p-6">
-          <h2 className="font-medium">Devices, 30 days</h2>
+          <h2 className="font-medium">Devices</h2>
           <ul className="mt-4 space-y-3">
             {data.devices.length === 0 ? <li className="text-sm text-muted">No device mix yet.</li> : null}
             {data.devices.map((row) => (
@@ -138,6 +147,9 @@ function OverviewPage() {
               </li>
             ))}
           </ul>
+          <h3 className="mt-6 font-medium">Country</h3>
+          <p className="mt-1 mb-3 text-xs text-muted">Two-letter code. No city and no address.</p>
+          <CountryList rows={data.countries} total={data.scans} />
         </section>
       </div>
 
@@ -235,15 +247,11 @@ function closedLine(rows: { kind: string; count: number }[]) {
   };
 }
 
-function sum(rows: { scans: number; unique: number }[]) {
-  return rows.reduce((acc, row) => ({ scans: acc.scans + row.scans, unique: acc.unique + row.unique }), { scans: 0, unique: 0 });
-}
-
-function compare(current: number, previous: number) {
-  if (previous === 0) return current > 0 ? "No scans in the week before" : "Quiet both weeks";
+function compare(current: number, previous: number, days: number) {
+  if (previous === 0) return current > 0 ? `No scans in the prior ${days} days` : "Quiet in both periods";
   const pct = Math.round(((current - previous) / previous) * 100);
   const sign = pct > 0 ? "+" : "";
-  return `${sign}${pct}% versus the prior 7 days`;
+  return `${sign}${pct}% versus the prior ${days} days`;
 }
 
 function Stat({ label, value, hint }: { label: string; value: string; hint?: string }) {

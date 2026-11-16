@@ -6,13 +6,21 @@ import {
   codeStats,
   claimDomain,
   clearDomain,
+  closeLatest,
   createCodeForUser,
   createKey,
   createTouchpoint,
+  createCampaign,
+  updateCampaign,
+  deleteCampaign,
+  listCampaigns,
+  getCampaign,
+  campaignStats,
   createWebhook,
   deleteCodeForUser,
   deleteTouchpoint,
   deleteWebhook,
+  exportScans,
   getCode,
   getSettings,
   getTouchpoint,
@@ -22,8 +30,13 @@ import {
   listKeys,
   listTouchpoints,
   listWebhooks,
+  liveShare,
+  latestScan,
+  openShare,
   overview,
+  publicReport,
   revokeKey,
+  revokeShare,
   saveSettings,
   seedSample,
   setCodeStatus,
@@ -32,12 +45,15 @@ import {
   verifyDomain,
   type TouchInput,
 } from "./data.server";
+import { type CampaignInput } from "./campaign";
 import { testWebhook } from "./hooks.server";
 import { isKind, parseScopes, type CodeInput, type CodeStatus, type Scope } from "./model";
+import { reportWindow, windowBounds } from "./window";
 
 export const fetchOverview = createServerFn({ method: "GET" })
+  .validator((input: { preset?: string; from?: string; to?: string } | undefined) => input ?? {})
   .middleware([authMiddleware])
-  .handler(async ({ context }) => overview(context.userId));
+  .handler(async ({ context, data }) => overview(context.userId, reportWindow(data)));
 
 export const fetchCodes = createServerFn({ method: "GET" })
   .validator((input: { cursor?: string; q?: string } | undefined) => input ?? {})
@@ -45,19 +61,55 @@ export const fetchCodes = createServerFn({ method: "GET" })
   .handler(async ({ context, data }) => listCodes(context.userId, { cursor: data.cursor, q: data.q, limit: 40 }));
 
 export const fetchScans = createServerFn({ method: "POST" })
-  .validator((input: { id: string; cursor?: string }) => input)
-  .middleware([authMiddleware])
-  .handler(async ({ context, data }) => listScans(context.userId, data.id, { cursor: data.cursor, limit: 40 }));
-
-export const fetchCode = createServerFn({ method: "POST" })
-  .validator((id: string) => id)
+  .validator((input: { id: string; cursor?: string; from?: string; to?: string }) => input)
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
-    const code = await getCode(context.userId, data);
-    if (!code) return null;
-    const stats = await codeStats(context.userId, data);
-    return { code, stats };
+    const span = data.from && data.to ? reportWindow({ preset: "custom", from: data.from, to: data.to }) : null;
+    const bounds = span ? windowBounds(span) : { start: null, end: null };
+    return listScans(context.userId, data.id, { cursor: data.cursor, limit: 40, start: bounds.start, end: bounds.end });
   });
+
+export const fetchCode = createServerFn({ method: "POST" })
+  .validator((input: { id: string; preset?: string; from?: string; to?: string }) => input)
+  .middleware([authMiddleware])
+  .handler(async ({ context, data }) => {
+    const code = await getCode(context.userId, data.id);
+    if (!code) return null;
+    const [stats, latest] = await Promise.all([
+      codeStats(context.userId, data.id, reportWindow(data)),
+      latestScan(context.userId, data.id),
+    ]);
+    return { code, stats, latest };
+  });
+
+export const closeLatestVisit = createServerFn({ method: "POST" })
+  .validator((input: { id: string; kind: string }) => input)
+  .middleware([authMiddleware])
+  .handler(async ({ context, data }) => closeLatest(context.userId, data.id, data.kind));
+
+export const downloadScans = createServerFn({ method: "POST" })
+  .validator((input: { codeId?: string; preset?: string; from?: string; to?: string }) => input)
+  .middleware([authMiddleware])
+  .handler(async ({ context, data }) => exportScans(context.userId, reportWindow(data), data.codeId || null));
+
+export const fetchShare = createServerFn({ method: "POST" })
+  .validator((input: { subject: string; id: string }) => input)
+  .middleware([authMiddleware])
+  .handler(async ({ context, data }) => liveShare(context.userId, data.subject, data.id));
+
+export const createShare = createServerFn({ method: "POST" })
+  .validator((input: { subject: string; id: string }) => input)
+  .middleware([authMiddleware])
+  .handler(async ({ context, data }) => openShare(context.userId, data.subject, data.id));
+
+export const dropShare = createServerFn({ method: "POST" })
+  .validator((input: { subject: string; id: string }) => input)
+  .middleware([authMiddleware])
+  .handler(async ({ context, data }) => revokeShare(context.userId, data.subject, data.id));
+
+export const readPublicReport = createServerFn({ method: "GET" })
+  .validator((token: string) => token)
+  .handler(async ({ data }) => publicReport(data));
 
 export const createCode = createServerFn({ method: "POST" })
   .validator((input: CodeInput) => input)
@@ -87,6 +139,32 @@ export const importLinks = createServerFn({ method: "POST" })
 export const loadSample = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => seedSample(context.userId));
+
+export const fetchCampaigns = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => listCampaigns(context.userId));
+
+export const fetchCampaign = createServerFn({ method: "POST" })
+  .validator((id: string) => id)
+  .middleware([authMiddleware])
+  .handler(async ({ context, data }) => getCampaign(context.userId, data));
+
+export const saveCampaign = createServerFn({ method: "POST" })
+  .validator((input: { id?: string; campaign: CampaignInput }) => input)
+  .middleware([authMiddleware])
+  .handler(async ({ context, data }) =>
+    data.id ? updateCampaign(context.userId, data.id, data.campaign) : createCampaign(context.userId, data.campaign),
+  );
+
+export const removeCampaign = createServerFn({ method: "POST" })
+  .validator((id: string) => id)
+  .middleware([authMiddleware])
+  .handler(async ({ context, data }) => deleteCampaign(context.userId, data));
+
+export const fetchCampaignAnalytics = createServerFn({ method: "POST" })
+  .validator((input: { id: string; preset?: string; from?: string; to?: string }) => input)
+  .middleware([authMiddleware])
+  .handler(async ({ context, data }) => campaignStats(context.userId, data.id, reportWindow(data)));
 
 export const fetchTouchpoints = createServerFn({ method: "GET" })
   .middleware([authMiddleware])

@@ -1,11 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button, Field, Input, Pill, Textarea } from "@/components/ui";
 import { RedirectToSignIn } from "@/lib/auth/gates";
 import { claimHost, clearHost, dropKey, fetchKeys, fetchSettings, issueKey, updateSettings, verifyHost } from "@/lib/sleet/fns";
-import { challengeName } from "@/lib/sleet/domain";
-import { API_CATALOG, SCOPES, closeSnippet, type Scope } from "@/lib/sleet/model";
+import { challengeName, openLine, txtLine } from "@/lib/sleet/domain";
+import { API_CATALOG, SCOPES, closeSnippet, publicPath, type Scope } from "@/lib/sleet/model";
 
 export const Route = createFileRoute("/app/developers")({ component: DevelopersPage });
 
@@ -25,6 +25,10 @@ function DevelopersPage() {
   const [method, setMethod] = useState("GET");
   const [response, setResponse] = useState("");
   const [error, setError] = useState("");
+  const [liveOrigin, setLiveOrigin] = useState("");
+  useEffect(() => {
+    setLiveOrigin(publicPath("/").replace(/\/$/, ""));
+  }, []);
 
   const err = settings.error ?? keys.error;
   if (err) {
@@ -35,6 +39,7 @@ function DevelopersPage() {
   const workspaceValue = workspace ?? settings.data?.workspaceName ?? "";
   const hostValue = host ?? settings.data?.domainHost ?? "";
   const domainStatus = settings.data?.domainStatus ?? "none";
+  const closeOrigin = domainStatus === "verified" && settings.data?.domainHost ? `https://${settings.data.domainHost}` : liveOrigin;
 
   async function saveWorkspace() {
     const result = await updateSettings({ data: { workspaceName: workspaceValue, publicBase: settings.data?.publicBase ?? "" } });
@@ -128,13 +133,23 @@ function DevelopersPage() {
               </>
             ) : null}
             <p className={domainStatus === "pending" ? "mt-4" : ""}>
-              Add a CNAME for {settings.data.domainHost}, then attach that hostname to this deployment. The TXT record only proves the studio. If the name is not attached, phones never open the page.
+              Point a CNAME at this deployment. The check reads the TXT record, then requests the hostname. A matching record alone stays pending.
             </p>
             <p className="mt-3 font-mono text-xs">CNAME<br />{settings.data.domainHost}</p>
             <p className="mt-2 font-mono text-xs">Target<br />cname.vercel-dns.com</p>
             {settings.data.appHost ? (
               <p className="mt-3 text-ink-soft">This deployment answers at <span className="font-mono">{settings.data.appHost}</span>.</p>
             ) : null}
+            <dl className="mt-4 space-y-2 border-t border-line pt-3">
+              <div className="flex flex-wrap justify-between gap-2">
+                <dt className="text-muted">TXT record</dt>
+                <dd>{txtLine(settings.data.domainTxt)}</dd>
+              </div>
+              <div className="flex flex-wrap justify-between gap-2">
+                <dt className="text-muted">Opens this studio</dt>
+                <dd>{openLine(settings.data.domainOpen)}</dd>
+              </div>
+            </dl>
           </div>
         ) : null}
         {domainStatus === "verified" ? (
@@ -147,7 +162,7 @@ function DevelopersPage() {
           ) : (
             <Button tone="ink" onClick={() => void onClaim()}>{domainStatus === "pending" ? "Update host" : "Claim host"}</Button>
           )}
-          {domainStatus === "pending" ? <Button tone="ink" onClick={() => void onVerify()}>Check record</Button> : null}
+          {domainStatus === "pending" || domainStatus === "verified" ? <Button tone="ink" onClick={() => void onVerify()}>Check host</Button> : null}
         </div>
       </section>
       <section className="space-y-4">
@@ -204,7 +219,11 @@ function DevelopersPage() {
         <p className="max-w-2xl text-sm text-ink-soft">
           A redirect adds <span className="font-mono">sleet_scan</span>. The destination page posts that token once, as a review, a signup, or an add to cart. No key is required. The IP address is not part of the call.
         </p>
-        <pre className="overflow-x-auto rounded-md bg-ink p-4 font-mono text-xs text-paper">{closeSnippet(domainStatus === "verified" && settings.data?.domainHost ? `https://${settings.data.domainHost}` : "https://go.brand.com", "add_to_cart")}</pre>
+        {closeOrigin ? (
+          <pre className="overflow-x-auto rounded-md bg-ink p-4 font-mono text-xs text-paper">{closeSnippet(closeOrigin, "add_to_cart")}</pre>
+        ) : (
+          <p className="text-sm text-muted">The snippet uses this site until a host is verified.</p>
+        )}
       </section>
       <section>
         <h2 className="font-display text-2xl">Reference</h2>

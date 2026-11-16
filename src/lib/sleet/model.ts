@@ -1,5 +1,6 @@
 import { previewPathPrefix } from "../preview-path-prefix.ts";
 import { canonicalLinkType, gs1Path, normalizeGtin } from "./gs1.ts";
+import { fenceIssue } from "./geo.ts";
 import type { MarketRule } from "./market.ts";
 import { checkPassword, hashPassword, passwordNeedsUpgrade } from "./secret.ts";
 
@@ -69,7 +70,7 @@ export const SCOPES = [
   {
     id: "analytics:detail",
     label: "Scan detail",
-    detail: "Individual scan rows: time, device, outcome. Never an IP address.",
+    detail: "Individual scan rows: time, device, country, outcome. Never an IP address.",
   },
   { id: "webhooks:write", label: "Webhooks", detail: "Register endpoints that receive scan events." },
 ] as const;
@@ -138,6 +139,7 @@ export type CodeInput = {
   tracked: boolean;
   slug: string;
   touchpointId: string | null;
+  campaignId: string | null;
   payload: CodePayload;
   design: Design;
   iosUrl: string;
@@ -157,6 +159,9 @@ export type CodeInput = {
   gs1Lot: string;
   gs1Serial: string;
   routes: MarketRule[];
+  fenceLat: number | null;
+  fenceLng: number | null;
+  fenceRadiusM: number | null;
 };
 
 export type CodeRow = {
@@ -181,11 +186,21 @@ export type CodeRow = {
   activeFrom: string | null;
   scanLimit: number | null;
   expiredMessage: string;
+  fenceLat: number | null;
+  fenceLng: number | null;
+  fenceRadiusM: number | null;
   tags: string;
   scanCount: number;
   uniqueCount: number;
   touchpointId: string | null;
   touchpointName: string | null;
+  campaignId: string | null;
+  campaignName: string | null;
+  campaignMessage: string;
+  blockedByCampaign: boolean;
+  campaignFenceLat: number | null;
+  campaignFenceLng: number | null;
+  campaignFenceRadiusM: number | null;
   gtin: string;
   gs1Lot: string;
   gs1Serial: string;
@@ -203,11 +218,17 @@ export const API_CATALOG = [
   { method: "GET", path: "/api/v1/codes/:id", scope: "codes:read", summary: "Fetch one symbol." },
   { method: "PATCH", path: "/api/v1/codes/:id", scope: "codes:write", summary: "Edit destination, rules, or status." },
   { method: "DELETE", path: "/api/v1/codes/:id", scope: "codes:write", summary: "Permanently delete a symbol and its scans." },
-  { method: "GET", path: "/api/v1/codes/:id/image.svg", scope: "codes:read", summary: "Download the symbol as SVG." },
-  { method: "GET", path: "/api/v1/codes/:id/image.png", scope: "codes:read", summary: "Download the symbol as PNG." },
-  { method: "GET", path: "/api/v1/codes/:id/analytics", scope: "analytics:read", summary: "Daily series, devices, outcomes." },
+  { method: "GET", path: "/api/v1/codes/:id/image.svg", scope: "codes:read", summary: "SVG. Tracked symbols return 409 until the host is verified." },
+  { method: "GET", path: "/api/v1/codes/:id/image.png", scope: "codes:read", summary: "PNG. Tracked symbols return 409 until the host is verified." },
+  { method: "GET", path: "/api/v1/codes/:id/analytics", scope: "analytics:read", summary: "Windowed scans, uniques, series, devices, countries, routes, and closed outcomes for one symbol." },
   { method: "GET", path: "/api/v1/codes/:id/scans", scope: "analytics:detail", summary: "Individual scan rows." },
   { method: "GET", path: "/api/v1/analytics", scope: "analytics:read", summary: "Workspace overview." },
+  { method: "GET", path: "/api/v1/campaigns", scope: "codes:read", summary: "List campaigns and their totals." },
+  { method: "POST", path: "/api/v1/campaigns", scope: "codes:write", summary: "Create a campaign." },
+  { method: "GET", path: "/api/v1/campaigns/:id", scope: "codes:read", summary: "One campaign, its totals, and its symbols." },
+  { method: "GET", path: "/api/v1/campaigns/:id/analytics", scope: "analytics:read", summary: "The same windowed report as a symbol, totaled across the campaign, plus each member." },
+  { method: "PATCH", path: "/api/v1/campaigns/:id", scope: "codes:write", summary: "Edit a campaign or set status to active or paused." },
+  { method: "DELETE", path: "/api/v1/campaigns/:id", scope: "codes:write", summary: "Delete a campaign that has no symbols." },
   { method: "GET", path: "/api/v1/touchpoints", scope: "codes:read", summary: "List offline touchpoints." },
   { method: "POST", path: "/api/v1/touchpoints", scope: "codes:write", summary: "Create a touchpoint." },
   { method: "POST", path: "/api/v1/touchpoints/:id/drops", scope: "codes:write", summary: "Log a physical drop." },
@@ -549,6 +570,8 @@ export function validateInput(input: CodeInput, mode: "create" | "update"): stri
   if (input.scanLimit != null && (!Number.isFinite(input.scanLimit) || input.scanLimit < 1 || input.scanLimit > 10_000_000)) {
     return "Scan cap must be a positive number.";
   }
+  const fence = fenceIssue(input.fenceLat, input.fenceLng, input.fenceRadiusM, input.tracked || input.kind === "smart" || input.kind === "gs1");
+  if (fence) return fence;
   if (input.passwordAction === "set" && input.password.trim().length < 8) return "Password must be at least 8 characters.";
   if (mode === "create" && input.passwordAction === "keep") {
     /* fine */

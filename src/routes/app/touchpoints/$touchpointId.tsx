@@ -2,9 +2,13 @@ import { Link, createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Button, Field, Input, Pill, Select, Textarea, statusTone } from "@/components/ui";
+import { PrintRun, printPill } from "@/components/studio/print-run";
+import { RuleSplit } from "@/components/studio/report";
+import { ShareReport } from "@/components/studio/share-report";
 import { RedirectToSignIn } from "@/lib/auth/gates";
-import { fetchTouchpoint, logDrop, removeTouchpoint, saveTouchpoint } from "@/lib/sleet/fns";
+import { fetchSettings, fetchTouchpoint, logDrop, removeTouchpoint, saveTouchpoint } from "@/lib/sleet/fns";
 import { MEDIUMS } from "@/lib/sleet/model";
+import { printMark } from "@/lib/sleet/print";
 
 export const Route = createFileRoute("/app/touchpoints/$touchpointId")({ component: TouchpointPage });
 
@@ -12,6 +16,7 @@ function TouchpointPage() {
   const { touchpointId } = Route.useParams();
   const queryClient = useQueryClient();
   const query = useQuery({ queryKey: ["touchpoint", touchpointId], queryFn: () => fetchTouchpoint({ data: touchpointId }) });
+  const settings = useQuery({ queryKey: ["settings"], queryFn: () => fetchSettings() });
   const [qty, setQty] = useState("1");
   const [placedOn, setPlacedOn] = useState(() => new Date().toISOString().slice(0, 10));
   const [note, setNote] = useState("");
@@ -31,6 +36,9 @@ function TouchpointPage() {
   const { touchpoint, drops, codes, outcomes } = query.data;
   const yieldPct = touchpoint.distributedQty > 0 ? Math.round((touchpoint.uniqueCount / touchpoint.distributedQty) * 1000) / 10 : null;
   const uniques = codes.reduce((sum, code) => sum + code.uniqueCount, 0);
+  const stored = settings.data?.domainStatus ?? "none";
+  const host = stored === "verified" && settings.data?.domainHost ? `https://${settings.data.domainHost}` : "";
+  const domainStatus = host ? "verified" : stored === "pending" ? "pending" : "none";
 
   async function refresh() {
     await queryClient.invalidateQueries({ queryKey: ["touchpoint", touchpointId] });
@@ -60,6 +68,16 @@ function TouchpointPage() {
         <Metric label="Unique scans" value={String(touchpoint.uniqueCount || uniques)} hint={`${codes.length} symbols on this placement`} />
         <Metric label="Per thousand" value={outcomes.perThousand == null ? "—" : String(outcomes.perThousand)} hint={outcomes.closed ? `${outcomes.closed} closed scans` : "Reviews, signups, and carts"} />
       </dl>
+
+      <section className="border border-line bg-surface">
+        <div className="border-b border-line px-4 py-3">
+          <h2 className="font-medium">Where scans landed</h2>
+          <p className="text-xs text-muted">Every redirect on this placement. The address stays in the studio.</p>
+        </div>
+        <RuleSplit rows={query.data.rules} />
+      </section>
+
+      <ShareReport subject="touchpoint" subjectId={touchpoint.id} />
 
       <section className="border border-line bg-surface">
         <div className="border-b border-line px-4 py-3">
@@ -114,17 +132,24 @@ function TouchpointPage() {
       </section>
 
       <section className="border border-line bg-surface">
-        <div className="border-b border-line px-4 py-3">
-          <h2 className="font-medium">Symbols on this placement</h2>
-        </div>
+        <PrintRun placement={touchpoint.name} domainStatus={domainStatus} host={host} codes={codes} />
         <ul className="divide-y divide-line">
           {codes.length === 0 ? <li className="px-4 py-4 text-sm text-muted">None yet. Assign one from the symbol editor.</li> : null}
-          {codes.map((code) => (
-            <li key={code.id} className="flex items-center justify-between gap-3 px-4 py-3">
-              <Link to="/app/codes/$codeId" params={{ codeId: code.id }} className="font-medium">{code.name}</Link>
-              <span className="font-mono text-sm tabular-nums text-muted">{code.uniqueCount} unique · {code.scanCount} scans</span>
-            </li>
-          ))}
+          {codes.map((code) => {
+            const mark = printMark({ tracked: code.tracked, domainStatus });
+            return (
+              <li key={code.id} className="flex items-center justify-between gap-3 px-4 py-3">
+                <div className="min-w-0">
+                  <Link to="/app/codes/$codeId" params={{ codeId: code.id }} className="font-medium">{code.name}</Link>
+                  {mark.ready ? null : <p className="text-xs text-copper">{mark.reason}</p>}
+                </div>
+                <div className="flex shrink-0 items-center gap-3">
+                  {printPill(code.tracked, domainStatus)}
+                  <span className="font-mono text-sm tabular-nums text-muted">{code.uniqueCount} unique · {code.scanCount} scans</span>
+                </div>
+              </li>
+            );
+          })}
         </ul>
       </section>
 

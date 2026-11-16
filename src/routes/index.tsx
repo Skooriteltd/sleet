@@ -30,7 +30,7 @@ const ROWS = [
   },
   {
     title: "One symbol for the pack",
-    body: "A GS1 Digital Link carries the GTIN. The same print can open the product page, the instructions, or a passport, and a scan in France can land somewhere else than one in Germany. The country is an edge hint. The IP is not stored.",
+    body: "A GS1 Digital Link carries the GTIN. The same print can open the product page, the instructions, or a passport, and a scan in France can land somewhere else than one in Germany. The country is stored as a two-letter code. The IP is not.",
   },
 ];
 

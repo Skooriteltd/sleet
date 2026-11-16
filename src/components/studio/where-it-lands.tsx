@@ -55,7 +55,7 @@ export function WhereItLands({ code, origin }: { code: CodeRow; origin: string }
           <Field label="Language" hint="Two letters, or blank.">
             <Input value={lang} maxLength={2} onChange={(e) => setLang(e.target.value.toLowerCase())} placeholder="fr" />
           </Field>
-          <Field label="Country" hint="From the edge. Not stored.">
+          <Field label="Country" hint="Two letters. The IP is not stored.">
             <Input value={region} maxLength={2} onChange={(e) => setRegion(e.target.value.toUpperCase())} placeholder="FR" />
           </Field>
           {code.kind === "gs1" ? (

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { defaultDesign } from "./model.ts";
+import { renderQrPng } from "./qr-png.server.ts";
 import { renderQrSvg } from "./qr-svg.ts";
 
 describe("styled symbols", () => {
@@ -25,5 +26,15 @@ describe("styled symbols", () => {
     assert.equal(marked.includes("<image "), true);
     const junk = await renderQrSvg("https://brand.example", { ...defaultDesign(), logo: "https://evil.example/x.png" });
     assert.equal(junk.includes("<image "), false);
+  });
+
+  it("draws the png from that svg, so a banner is not a square", async () => {
+    const png = await renderQrPng("https://brand.example", { ...defaultDesign(), frame: "banner", label: "OPEN" });
+    assert.equal(png[0], 0x89);
+    assert.equal(png[1], 0x50);
+    const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+    const width = view.getUint32(16);
+    const height = view.getUint32(20);
+    assert.ok(height > width);
   });
 });

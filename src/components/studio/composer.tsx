@@ -16,7 +16,7 @@ import {
   TextFields,
   WifiFields,
 } from "@/components/studio/payload-forms";
-import { createCode, fetchSettings, fetchTouchpoints, updateCode } from "@/lib/sleet/fns";
+import { createCode, fetchCampaigns, fetchSettings, fetchTouchpoints, updateCode } from "@/lib/sleet/fns";
 import {
   KIND_LABEL,
   PALETTES,
@@ -48,6 +48,7 @@ function toInput(code: CodeRow): CodeInput {
     tracked: code.tracked,
     slug: code.slug,
     touchpointId: code.touchpointId,
+    campaignId: code.campaignId,
     payload: code.payload,
     design: code.design,
     iosUrl: code.iosUrl,
@@ -67,6 +68,9 @@ function toInput(code: CodeRow): CodeInput {
     gs1Lot: code.gs1Lot,
     gs1Serial: code.gs1Serial,
     routes: code.routes,
+    fenceLat: code.fenceLat,
+    fenceLng: code.fenceLng,
+    fenceRadiusM: code.fenceRadiusM,
   };
 }
 
@@ -77,6 +81,7 @@ function blank(kind: Kind): CodeInput {
     tracked: kind === "smart" ? true : defaultTracked(kind),
     slug: "",
     touchpointId: null,
+    campaignId: null,
     payload: emptyPayload(),
     design: defaultDesign(),
     iosUrl: "",
@@ -96,6 +101,9 @@ function blank(kind: Kind): CodeInput {
     gs1Lot: "",
     gs1Serial: "",
     routes: kind === "gs1" ? [{ lang: "", region: "", url: "", linkType: "gs1:pip" }] : [],
+    fenceLat: null,
+    fenceLng: null,
+    fenceRadiusM: null,
   };
 }
 
@@ -103,6 +111,7 @@ export function Composer({ initial, kind }: { initial?: CodeRow; kind?: Kind }) 
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const touchpoints = useQuery({ queryKey: ["touchpoints"], queryFn: () => fetchTouchpoints() });
+  const campaigns = useQuery({ queryKey: ["campaigns"], queryFn: () => fetchCampaigns() });
   const settings = useQuery({ queryKey: ["settings"], queryFn: () => fetchSettings() });
   const [draftSlug] = useState(() => initial?.slug || randomSlug());
   const [input, setInput] = useState<CodeInput>(() => (initial ? toInput(initial) : blank(kind ?? "link")));
@@ -114,6 +123,7 @@ export function Composer({ initial, kind }: { initial?: CodeRow; kind?: Kind }) 
   const [step, setStep] = useState<"content" | "ink" | "distribution">("content");
 
   const slug = input.slug.trim() || draftSlug;
+  const inheritedFence = (campaigns.data ?? []).find((row) => row.id === input.campaignId && row.fenceRadiusM != null && input.fenceLat == null && input.fenceLng == null && input.fenceRadiusM == null);
   const verified = settings.data?.domainStatus === "verified" && settings.data.domainHost ? `https://${settings.data.domainHost}` : "";
   const printed = symbolPath({ kind: input.kind, slug, gtin: input.gtin, gs1Lot: input.gs1Lot, gs1Serial: input.gs1Serial });
   useEffect(() => {
@@ -358,6 +368,14 @@ export function Composer({ initial, kind }: { initial?: CodeRow; kind?: Kind }) 
                     ))}
                   </Select>
                 </Field>
+                <Field label="Campaign" hint="Optional. Members inherit its active state and dates. The symbol is not reprinted.">
+                  <Select value={input.campaignId ?? ""} onChange={(e) => patch({ campaignId: e.target.value || null })}>
+                    <option value="">None</option>
+                    {(campaigns.data ?? []).map((row) => (
+                      <option key={row.id} value={row.id}>{row.name}</option>
+                    ))}
+                  </Select>
+                </Field>
               </div>
               <Field label="Tags" hint="Comma separated.">
                 <Input value={input.tags} onChange={(e) => patch({ tags: e.target.value })} placeholder="spring, carton" />
@@ -413,6 +431,15 @@ export function Composer({ initial, kind }: { initial?: CodeRow; kind?: Kind }) 
                   <Field label="Expired message">
                     <Textarea value={input.expiredMessage} onChange={(e) => patch({ expiredMessage: e.target.value })} />
                   </Field>
+                  <Field label="Fence latitude" hint={inheritedFence ? `The campaign fences to ${inheritedFence.fenceLat}, ${inheritedFence.fenceLng} · ${inheritedFence.fenceRadiusM} m unless you set one here.` : "Leave all three blank for no fence. The phone asks for location. The point is not stored."}>
+                    <Input inputMode="decimal" value={input.fenceLat ?? ""} onChange={(e) => patch({ fenceLat: e.target.value === "" ? null : Number(e.target.value) })} placeholder="6.4541" />
+                  </Field>
+                  <Field label="Fence longitude">
+                    <Input inputMode="decimal" value={input.fenceLng ?? ""} onChange={(e) => patch({ fenceLng: e.target.value === "" ? null : Number(e.target.value) })} placeholder="3.3947" />
+                  </Field>
+                  <Field label="Radius in metres" hint="50 to 500,000. Outside this circle the destination stays closed.">
+                    <Input inputMode="numeric" value={input.fenceRadiusM ?? ""} onChange={(e) => patch({ fenceRadiusM: e.target.value === "" ? null : Number(e.target.value) })} placeholder="150" />
+                  </Field>
                 </div>
               )}
             </section>
@@ -425,7 +452,7 @@ export function Composer({ initial, kind }: { initial?: CodeRow; kind?: Kind }) 
         </Button>
       </div>
       <aside className="lg:sticky lg:top-6">
-        <QrSheet value={symbol} design={input.design} filename={slug || "sleet"} />
+        <QrSheet value={symbol} design={input.design} filename={slug || "sleet"} downloads={!input.tracked || Boolean(verified)} />
         <p className="mt-3 break-all font-mono text-xs text-muted">{input.tracked ? short || "Preparing short link…" : "Static payload — not a short link."}</p>
         <p className="mt-2 text-xs text-muted">
           {verified ? "Printed symbols use the verified host." : "Claim a hostname under Developers before this goes to print. Until then the preview uses this site."}

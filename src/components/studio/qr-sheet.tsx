@@ -7,10 +7,12 @@ export function QrSheet({
   value,
   design,
   filename,
+  downloads = true,
 }: {
   value: string;
   design: Design;
   filename: string;
+  downloads?: boolean;
 }) {
   const [svg, setSvg] = useState("");
   useEffect(() => {
@@ -39,12 +41,12 @@ export function QrSheet({
         <Button
           tone="ghost"
           className="flex-1"
-          disabled={!svg}
+          disabled={!downloads || !svg}
           onClick={() => downloadText(`${filename}.svg`, svg, "image/svg+xml")}
         >
           SVG
         </Button>
-        <Button tone="ghost" className="flex-1" disabled={!svg} onClick={() => void downloadPng(svg, filename)}>
+        <Button tone="ghost" className="flex-1" disabled={!downloads || !svg} onClick={() => void downloadPng(svg, filename)}>
           PNG
         </Button>
       </div>

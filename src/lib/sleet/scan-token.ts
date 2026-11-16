@@ -27,3 +27,14 @@ export function attachScanToken(destination: string, scanId: string): string {
 export function isScanKind(value: string): value is ScanKind {
   return (SCAN_KINDS as readonly string[]).includes(value);
 }
+
+export function hostProof(host: string, token: string): string {
+  return createHmac("sha256", pepper()).update(`sleet-host:v1:${host}:${token}`).digest("base64url");
+}
+
+export function hostProofOk(host: string, token: string, presented: string): boolean {
+  if (!host || !token || !presented || presented.length > 200) return false;
+  const expected = hostProof(host, token);
+  if (expected.length !== presented.length) return false;
+  return timingSafeEqual(Buffer.from(expected), Buffer.from(presented));
+}

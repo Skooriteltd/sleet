@@ -11,6 +11,7 @@ function link(over: Partial<CodeInput> = {}): CodeInput {
     tracked: true,
     slug: "",
     touchpointId: null,
+    campaignId: null,
     payload: { ...emptyPayload(), url: "https://brand.example/spring" },
     design: defaultDesign(),
     iosUrl: "",
@@ -30,6 +31,9 @@ function link(over: Partial<CodeInput> = {}): CodeInput {
     gs1Lot: "",
     gs1Serial: "",
     routes: [],
+    fenceLat: null,
+    fenceLng: null,
+    fenceRadiusM: null,
     ...over,
   };
 }

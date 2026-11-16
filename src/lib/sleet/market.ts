@@ -27,20 +27,28 @@ export function sanitizeRules(raw: unknown): MarketRule[] {
   return out;
 }
 
-export function pickMarket(
+export function matchMarket(
   rules: MarketRule[],
   input: { lang: string; region: string; linkType?: string },
-): string | null {
+): MarketRule | null {
   const type = input.linkType ?? "";
   const pool = rules.filter((rule) => rule.linkType === type);
   const lang = input.lang.toLowerCase().slice(0, 2);
   const region = input.region.toUpperCase();
-  const hit =
+  return (
     pool.find((rule) => rule.region === region && rule.lang === lang) ||
     pool.find((rule) => rule.region === region && !rule.lang) ||
     pool.find((rule) => !rule.region && rule.lang === lang) ||
-    pool.find((rule) => !rule.region && !rule.lang);
-  return hit?.url ?? null;
+    pool.find((rule) => !rule.region && !rule.lang) ||
+    null
+  );
+}
+
+export function pickMarket(
+  rules: MarketRule[],
+  input: { lang: string; region: string; linkType?: string },
+): string | null {
+  return matchMarket(rules, input)?.url ?? null;
 }
 
 /** Region subtag of the first Accept-Language tag. `en-GB` is GB. Not a stored location. */

@@ -204,7 +204,7 @@ export function MarketFields({ routes, onChange }: { routes: MarketRule[]; onCha
   return (
     <section className="space-y-4">
       <h2 className="font-display text-2xl">Markets</h2>
-      <p className="text-sm text-muted">Optional. Country beats language. A device-specific URL still wins. Eight rules at most. The country comes from the edge — the IP address is not stored.</p>
+      <p className="text-sm text-muted">Optional. Country beats language. A device-specific URL still wins. Eight rules at most. The country is stored as a two-letter code. The IP address is not.</p>
       {routes.map((rule, index) => (
         <div key={index} className="grid gap-4 border border-line bg-surface p-4 sm:grid-cols-3">
           <Field label="Language" hint="Two letters, or blank.">

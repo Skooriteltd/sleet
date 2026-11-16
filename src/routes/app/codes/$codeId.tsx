@@ -5,25 +5,36 @@ import { useEffect, useState } from "react";
 import { ScanChart } from "@/components/studio/chart";
 import { Composer } from "@/components/studio/composer";
 import { QrSheet } from "@/components/studio/qr-sheet";
+import { CountryList, ExportScans, RuleSplit, WindowBar, periodLine, windowLabel } from "@/components/studio/report";
+import { ShareReport } from "@/components/studio/share-report";
+import { CloseCheck } from "@/components/studio/close-check";
+import { PrinterPacket } from "@/components/studio/printer-packet";
 import { WhereItLands } from "@/components/studio/where-it-lands";
 import { Button, Pill, statusTone } from "@/components/ui";
 import { RedirectToSignIn } from "@/lib/auth/gates";
 import { changeStatus, fetchCode, fetchScans, fetchSettings, removeCode } from "@/lib/sleet/fns";
 import { KIND_LABEL, nativeContent, publicPath, symbolPath } from "@/lib/sleet/model";
-import { GS1_LINK_TYPES } from "@/lib/sleet/gs1";
+import { marketRuleLabel, packetImages, printMark, printSheet, ruleLines } from "@/lib/sleet/print";
+import { countryName, routeLabel } from "@/lib/sleet/report";
+import { reportWindow } from "@/lib/sleet/window";
 
 export const Route = createFileRoute("/app/codes/$codeId")({ component: CodePage });
 
 function CodePage() {
   const { codeId } = Route.useParams();
   const queryClient = useQueryClient();
-  const query = useQuery({ queryKey: ["code", codeId], queryFn: () => fetchCode({ data: codeId }) });
+  const [span, setSpan] = useState(() => reportWindow({ preset: "30" }));
+  const query = useQuery({
+    queryKey: ["code", codeId, span.from, span.to],
+    queryFn: () => fetchCode({ data: { id: codeId, preset: span.preset, from: span.from, to: span.to } }),
+    placeholderData: (previous, previousQuery) => (previousQuery?.queryKey[1] === codeId ? previous : undefined),
+  });
   const settings = useQuery({ queryKey: ["settings"], queryFn: () => fetchSettings() });
   const [short, setShort] = useState("");
   const [copied, setCopied] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [older, setOlder] = useState<{ id: string; scannedAt: string; device: string; os: string; browser: string; outcome: string; isUnique: boolean }[]>([]);
+  const [older, setOlder] = useState<{ id: string; scannedAt: string; device: string; os: string; browser: string; outcome: string; isUnique: boolean; country: string; routeKey: string }[]>([]);
   const [scanCursor, setScanCursor] = useState<string | null>(null);
   const [loadingScans, setLoadingScans] = useState(false);
 
@@ -37,7 +48,7 @@ function CodePage() {
   useEffect(() => {
     setOlder([]);
     setScanCursor(query.data?.stats.scansCursor ?? null);
-  }, [codeId, query.data?.stats.scansCursor]);
+  }, [codeId, span.from, span.to, query.data?.stats.scansCursor]);
 
   if (query.isLoading) return <p className="text-sm text-muted">Loading symbol…</p>;
   if (query.error) {
@@ -55,10 +66,27 @@ function CodePage() {
   }
   const { code, stats } = query.data;
   const scans = [...stats.scans, ...older];
+  const period = periodLine(stats.series);
   const utm = { source: code.utmSource, medium: code.utmMedium, campaign: code.utmCampaign };
   const value = code.tracked ? short || "sleet" : nativeContent(code.kind, code.payload, utm);
   const uniqueRate = code.scanCount > 0 ? `${Math.round((code.uniqueCount / code.scanCount) * 100)}%` : "—";
   const utmLabel = [code.utmSource, code.utmMedium, code.utmCampaign].filter(Boolean).join(" / ") || "None";
+  const stored = settings.data?.domainStatus ?? "none";
+  const pressHost = stored === "verified" && settings.data?.domainHost ? `https://${settings.data.domainHost}` : "";
+  const domainStatus = pressHost ? "verified" : stored === "pending" ? "pending" : "none";
+  const mark = printMark({ tracked: code.tracked, domainStatus });
+  const images = packetImages({ tracked: code.tracked, domainStatus });
+  const sheet = printSheet({
+    name: code.name,
+    mark,
+    inked: images ? value : "Not included.",
+    path: images && code.tracked ? symbolPath(code) : "",
+    gtin: code.kind === "gs1" ? code.gtin : "",
+    lot: code.gs1Lot,
+    serial: code.gs1Serial,
+    lines: ruleLines(code),
+  });
+  const canClose = code.tracked && (code.kind === "link" || code.kind === "smart" || code.kind === "gs1");
 
   async function setStatus(status: "active" | "paused" | "archived") {
     await changeStatus({ data: { id: code.id, status } });
@@ -82,6 +110,7 @@ function CodePage() {
             <Pill tone={statusTone(code.effective)}>{code.effective.replaceAll("_", " ")}</Pill>
             <Pill>{KIND_LABEL[code.kind]}</Pill>
             <Pill tone={code.tracked ? "signal" : "neutral"}>{code.tracked ? "Tracked" : "Static"}</Pill>
+            <Pill tone={mark.ready ? "signal" : "copper"}>{mark.title}</Pill>
             {code.hasPassword ? <Pill tone="copper">Password</Pill> : null}
           </div>
         </div>
@@ -102,7 +131,7 @@ function CodePage() {
 
       <div className="grid items-start gap-6 lg:grid-cols-[20rem_minmax(0,1fr)]">
         <div>
-          <QrSheet value={value} design={code.design} filename={code.slug} />
+          <QrSheet value={value} design={code.design} filename={code.slug} downloads={mark.ready || !code.tracked} />
           {code.tracked ? (
             <div className="mt-3 flex items-center gap-2 border border-line bg-surface">
               <p className="min-w-0 flex-1 truncate px-3 font-mono text-xs">{copied ? "Copied" : short || "…"}</p>
@@ -121,6 +150,13 @@ function CodePage() {
           ) : (
             <p className="mt-3 text-xs text-muted">Static payload. Reprint if the content changes.</p>
           )}
+          <p className={`mt-3 text-sm ${mark.ready ? "text-signal" : "text-copper"}`}>{mark.reason}</p>
+          <div className="mt-3">
+            <PrinterPacket value={value} design={code.design} sheet={sheet} filename={code.slug || "symbol"} disabled={images && code.tracked && !short} images={images} />
+            <p className="mt-2 text-xs text-muted">
+              {images ? "SVG, PNG, and the rules in force. The sheet repeats the mark. It does not include scans." : "The sheet only. The symbol is left out until it is print ready."}
+            </p>
+          </div>
         </div>
         <div className="space-y-4">
           <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -137,7 +173,7 @@ function CodePage() {
               {code.gs1Lot ? <Rule label="Lot" value={code.gs1Lot} /> : null}
               {code.gs1Serial ? <Rule label="Serial" value={code.gs1Serial} /> : null}
               {code.routes.map((rule, index) => (
-                <Rule key={`${rule.linkType}-${rule.region}-${rule.lang}-${index}`} label={routeLabel(rule)} value={rule.url} />
+                <Rule key={`${rule.linkType}-${rule.region}-${rule.lang}-${index}`} label={marketRuleLabel(rule)} value={rule.url} />
               ))}
               {code.iosUrl ? <Rule label="iOS" value={code.iosUrl} /> : null}
               {code.androidUrl ? <Rule label="Android" value={code.androidUrl} /> : null}
@@ -145,36 +181,73 @@ function CodePage() {
               <Rule label="UTM" value={utmLabel} />
               <Rule label="Opens" value={code.activeFrom ? new Date(code.activeFrom).toLocaleString() : "Immediately"} />
               <Rule label="Expires" value={code.expiresAt ? new Date(code.expiresAt).toLocaleString() : "Never"} />
+              <Rule label="Fence" value={
+                code.fenceRadiusM != null && code.fenceLat != null && code.fenceLng != null
+                  ? `${code.fenceLat}, ${code.fenceLng} · ${code.fenceRadiusM} m`
+                  : code.campaignFenceRadiusM != null && code.campaignFenceLat != null && code.campaignFenceLng != null
+                    ? `${code.campaignFenceLat}, ${code.campaignFenceLng} · ${code.campaignFenceRadiusM} m, from the campaign`
+                    : "None"
+              } />
               <Rule label="Gate" value={code.hasPassword ? "Password required" : "Open"} />
               <Rule
                 label="Placement"
                 value={code.touchpointName ?? "Unassigned"}
                 href={code.touchpointId ? { to: "/app/touchpoints/$touchpointId", id: code.touchpointId } : null}
               />
+              <div className="grid gap-1 py-2 sm:grid-cols-[8rem_minmax(0,1fr)] sm:gap-3">
+                <dt className="text-muted">Campaign</dt>
+                <dd>
+                  {code.campaignId && code.campaignName ? (
+                    <Link to="/app/campaigns/$campaignId" params={{ campaignId: code.campaignId }} className="text-signal">{code.campaignName}</Link>
+                  ) : "None"}
+                  {code.blockedByCampaign ? <span className="mt-1 block text-xs text-muted">This state comes from the campaign.</span> : null}
+                </dd>
+              </div>
               <Rule label="Tags" value={code.tags || "None"} />
             </dl>
           </section>
         </div>
       </div>
 
+      {canClose ? <CloseCheck codeId={code.id} origin={originOf(short)} latest={query.data.latest} /> : null}
+
       <section className="border border-line bg-surface p-4 md:p-6">
-        <div className="mb-2 flex flex-wrap items-end justify-between gap-3">
+        <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
           <div>
-            <h2 className="font-medium">Fourteen days</h2>
-            <p className="text-xs text-muted">Filled is every open. The line is a first visit from that device.</p>
+            <h2 className="font-medium">{windowLabel(span)}</h2>
+            <p className="text-xs text-muted">{period.scans} scans · {period.unique} unique. Filled is every open. The line is a first visit from that device.</p>
           </div>
-          <div className="flex flex-wrap gap-2">
-            {stats.closed.length === 0 ? <span className="text-xs text-muted">No closed visits yet.</span> : null}
-            {stats.closed.map((row) => (
-              <span key={row.kind} className="rounded-full bg-signal-soft px-3 py-1 text-sm tabular-nums text-signal">{closedLabel(row.kind)} {row.count}</span>
-            ))}
-            {stats.outcomes.map((row) => (
-              <span key={row.outcome} className="rounded-full bg-paper-2 px-3 py-1 text-sm tabular-nums">{row.outcome} {row.count}</span>
-            ))}
+          <div className="flex flex-wrap items-center gap-3">
+            <WindowBar span={span} onChange={setSpan} />
+            <ExportScans span={span} codeId={code.id} />
           </div>
+        </div>
+        <div className="mb-3 flex flex-wrap gap-2">
+          {stats.closed.length === 0 ? <span className="text-xs text-muted">No closed visits in this window.</span> : null}
+          {stats.closed.map((row) => (
+            <span key={row.kind} className="rounded-full bg-signal-soft px-3 py-1 text-sm tabular-nums text-signal">{closedLabel(row.kind)} {row.count}</span>
+          ))}
+          {stats.outcomes.map((row) => (
+            <span key={row.outcome} className="rounded-full bg-paper-2 px-3 py-1 text-sm tabular-nums">{row.outcome} {row.count}</span>
+          ))}
         </div>
         <ScanChart data={stats.series} />
       </section>
+
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.4fr)_minmax(16rem,0.8fr)]">
+        <section className="border border-line bg-surface">
+          <div className="border-b border-line px-4 py-3">
+            <h2 className="font-medium">Where scans landed</h2>
+            <p className="text-xs text-muted">Redirects in this window. The address is the rule in force now, not a stored link.</p>
+          </div>
+          <RuleSplit rows={stats.rules} code={code} />
+        </section>
+        <section className="border border-line bg-surface p-4 md:p-5">
+          <h2 className="font-medium">Country</h2>
+          <p className="mt-1 mb-4 text-xs text-muted">Two-letter code. No city and no address.</p>
+          <CountryList rows={stats.countries} total={period.scans} />
+        </section>
+      </div>
 
       {code.kind === "link" || code.kind === "smart" || code.kind === "gs1" ? (
         <WhereItLands code={code} origin={originOf(short)} />
@@ -183,25 +256,30 @@ function CodePage() {
       <section className="border border-line bg-surface">
         <div className="border-b border-line px-4 py-3">
           <h2 className="font-medium">Scans</h2>
+          <p className="text-xs text-muted">{windowLabel(span)}. No fingerprint and no address.</p>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[36rem] text-left text-sm">
+          <table className="w-full min-w-[44rem] text-left text-sm">
             <thead className="text-muted">
               <tr>
                 <th className="px-4 py-3 font-medium">When</th>
                 <th className="px-3 py-3 font-medium">Device</th>
+                <th className="px-3 py-3 font-medium">Country</th>
+                <th className="px-3 py-3 font-medium">Landed</th>
                 <th className="px-3 py-3 font-medium">Outcome</th>
                 <th className="px-4 py-3 font-medium">Visit</th>
               </tr>
             </thead>
             <tbody>
               {scans.length === 0 ? (
-                <tr><td className="px-4 py-4 text-muted" colSpan={4}>No scans yet. Open the short link to record one.</td></tr>
+                <tr><td className="px-4 py-4 text-muted" colSpan={6}>No scans in this window.</td></tr>
               ) : null}
               {scans.map((scan) => (
                 <tr key={scan.id} className="border-t border-line">
                   <td className="px-4 py-3 font-mono text-xs text-muted">{ago(scan.scannedAt)}</td>
                   <td className="px-3 py-3">{scan.device} · {scan.os} · {scan.browser}</td>
+                  <td className="px-3 py-3">{scan.country ? countryName(scan.country) : "—"}</td>
+                  <td className="px-3 py-3">{routeLabel(scan.routeKey) || "—"}</td>
                   <td className="px-3 py-3">{scan.outcome}</td>
                   <td className="px-4 py-3 text-muted">{scan.isUnique ? "First" : "Repeat"}</td>
                 </tr>
@@ -216,7 +294,7 @@ function CodePage() {
               disabled={loadingScans}
               onClick={() => {
                 setLoadingScans(true);
-                void fetchScans({ data: { id: code.id, cursor: scanCursor } })
+                void fetchScans({ data: { id: code.id, cursor: scanCursor, from: span.from, to: span.to } })
                   .then((page) => {
                     setOlder((rows) => [...rows, ...page.scans]);
                     setScanCursor(page.nextCursor);
@@ -229,6 +307,8 @@ function CodePage() {
           </div>
         ) : null}
       </section>
+
+      <ShareReport subject="code" subjectId={code.id} />
 
       <section className="border border-line bg-surface">
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
@@ -266,13 +346,6 @@ function Metric({ label, value }: { label: string; value: string }) {
       <p className="mt-1 font-display text-3xl tabular-nums">{value}</p>
     </div>
   );
-}
-
-function routeLabel(rule: { linkType: string; lang: string; region: string }): string {
-  const typed = GS1_LINK_TYPES.find((item) => item.id === rule.linkType)?.label;
-  const where = [rule.lang, rule.region].filter(Boolean).join("-");
-  if (typed) return where ? `${typed} · ${where}` : typed;
-  return where ? `Market · ${where}` : "Default market";
 }
 
 function Rule({

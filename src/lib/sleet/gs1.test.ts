@@ -4,7 +4,7 @@ import { canonicalLinkType, gs1Path, linkTypeVoc, normalizeGtin, parseGs1Path } 
 import { pickMarket, regionFromAcceptLanguage } from "./market.ts";
 import { emptyPayload, validateInput, type CodeInput } from "./model.ts";
 import { defaultDesign } from "./model.ts";
-import { httpRedirect } from "./rules.ts";
+import { httpRedirect, chooseRoute } from "./rules.ts";
 
 const rules = [
   { lang: "fr", region: "FR", url: "https://brand.example/both", linkType: "" },
@@ -61,7 +61,9 @@ describe("markets", () => {
       routes: rules,
     };
     assert.equal(httpRedirect(link, { os: "iOS", device: "mobile" }, utm, { lang: "fr", region: "FR" }), "https://brand.example/ios");
+    assert.equal(chooseRoute(link, { os: "iOS", device: "mobile" }, utm, { lang: "fr", region: "FR" }).key, "ios");
     assert.equal(httpRedirect(link, { os: "Android", device: "mobile" }, utm, { lang: "fr", region: "FR" }), "https://brand.example/both");
+    assert.equal(chooseRoute(link, { os: "Android", device: "mobile" }, utm, { lang: "fr", region: "FR" }).key, "m||fr|FR");
     const gs1 = {
       kind: "gs1" as const,
       iosUrl: "https://brand.example/ios",
@@ -78,7 +80,9 @@ describe("markets", () => {
       httpRedirect(gs1, { os: "iOS", device: "mobile" }, utm, { lang: "fr", region: "FR", linkType: "gs1:pip" }),
       "https://brand.example/fr",
     );
+    assert.equal(chooseRoute(gs1, { os: "iOS", device: "mobile" }, utm, { lang: "fr", region: "FR", linkType: "gs1:pip" }).key, "m|gs1:pip||FR");
     assert.equal(httpRedirect(gs1, { os: "iOS", device: "mobile" }, utm, { lang: "", region: "", linkType: "gs1:dpp" }), null);
+    assert.equal(chooseRoute(gs1, { os: "iOS", device: "mobile" }, utm, { lang: "", region: "", linkType: "gs1:dpp" }).key, "");
   });
 });
 
@@ -90,6 +94,7 @@ describe("gs1 input", () => {
       tracked: true,
       slug: "",
       touchpointId: null,
+      campaignId: null,
       payload: emptyPayload(),
       design: defaultDesign(),
       iosUrl: "",
@@ -109,6 +114,9 @@ describe("gs1 input", () => {
       gs1Lot: "",
       gs1Serial: "",
       routes: [{ lang: "", region: "", url: "https://brand.example/pip", linkType: "gs1:pip" }],
+      fenceLat: null,
+      fenceLng: null,
+      fenceRadiusM: null,
     };
     assert.equal(validateInput(base, "create"), null);
     assert.equal(validateInput({ ...base, gtin: "96385075" }, "create"), "Enter a GTIN with a valid check digit.");
