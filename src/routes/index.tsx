@@ -41,7 +41,12 @@ function Home() {
     <div className="min-h-screen bg-paper text-ink">
       <header className="flex items-center justify-between px-5 py-4 md:px-10">
         <Wordmark />
-        <AuthNav />
+        <nav className="flex items-center gap-2">
+          <Link to="/make" className="inline-flex h-11 items-center px-3 text-sm text-ink-soft">
+            Make a symbol
+          </Link>
+          <AuthNav />
+        </nav>
       </header>
       <section className="mx-auto grid max-w-6xl items-end gap-10 px-5 pb-8 pt-6 md:grid-cols-12 md:px-10 md:pt-14">
         <div className="md:col-span-7">
@@ -52,6 +57,9 @@ function Home() {
           </p>
           <div className="mt-8 flex flex-wrap gap-3">
             <StudioCta />
+            <Link to="/make" className="inline-flex h-11 items-center rounded-md border border-line bg-surface px-4 text-sm font-medium">
+              Make a symbol
+            </Link>
             <a href="#api" className="inline-flex h-11 items-center rounded-md border border-line bg-surface px-4 text-sm font-medium">
               Read the API
             </a>
