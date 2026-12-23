@@ -1,10 +1,10 @@
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
-import { Braces, Flag, LayoutDashboard, MapPin, Menu, QrCode, Scan, Search, Shield, Webhook, X } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Braces, Flag, LayoutDashboard, MapPin, Menu, QrCode, ScanLine, Search, Shield, Webhook, X } from "lucide-react";
 import type { ReactNode } from "react";
 import { useState } from "react";
 import { UserButton } from "@/lib/auth/gates";
-import { fetchSettings } from "@/lib/sleet/fns";
+import { fetchSettings, focusStudio } from "@/lib/sleet/fns";
 import { cn } from "@/lib/utils";
 import { Wordmark } from "./wordmark";
 
@@ -14,7 +14,8 @@ const GROUPS = [
     items: [
       { to: "/app", label: "Overview", icon: LayoutDashboard, exact: true },
       { to: "/app/codes", label: "Codes", icon: QrCode, exact: false },
-      { to: "/make", label: "Maker", icon: Scan, exact: true },
+      { to: "/make", label: "Maker", icon: ScanLine, exact: true },
+      { to: "/scan", label: "Reader", icon: Search, exact: true },
       { to: "/app/campaigns", label: "Campaigns", icon: Flag, exact: false },
       { to: "/app/touchpoints", label: "Touchpoints", icon: MapPin, exact: false },
     ],
@@ -32,8 +33,10 @@ export function Shell({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const settings = useQuery({ queryKey: ["settings"], queryFn: () => fetchSettings() });
   const workspace = settings.data?.workspaceName || "Studio";
+  const studios = settings.data?.studios ?? [];
 
   return (
     <div className="min-h-screen bg-paper text-ink">
@@ -61,6 +64,24 @@ export function Shell({ children }: { children: ReactNode }) {
           <div className="mx-2 mt-5 rounded-md bg-white/10 px-3 py-3">
             <p className="font-mono text-xs tracking-widest text-paper/50">WORKSPACE</p>
             <p className="mt-1 truncate text-sm font-medium">{workspace}</p>
+            {studios.length > 1 ? (
+              <label className="mt-2 block">
+                <span className="sr-only">Studio</span>
+                <select
+                  className="h-11 w-full rounded-md border border-white/20 bg-ink px-2 text-sm"
+                  value={settings.data?.studioId ?? ""}
+                  onChange={(event) => {
+                    void focusStudio({ data: event.target.value }).then(() => queryClient.invalidateQueries());
+                  }}
+                >
+                  {studios.map((studio) => (
+                    <option key={studio.ownerId} value={studio.ownerId}>
+                      {studio.role === "owner" ? studio.name : `${studio.name} · ${studio.role}`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
           </div>
           <nav className="mt-6 flex flex-col gap-5">
             {GROUPS.map((group) => (

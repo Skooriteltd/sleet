@@ -31,7 +31,7 @@ export function PrintRun({
       for (const code of ready) {
         const path = symbolPath(code);
         const base = packetBase(code.slug, used);
-        const mark = printMark({ tracked: true, domainStatus: "verified" });
+        const mark = code.mark;
         files.push(
           ...(await symbolFiles({
             value: inkedUrl(host, code),
@@ -85,7 +85,7 @@ export function PrintRun({
   );
 }
 
-export function printPill(tracked: boolean, domainStatus: string) {
-  const mark = printMark({ tracked, domainStatus });
+export function printPill(tracked: boolean, domainStatus: string, margin = 4) {
+  const mark = printMark({ tracked, domainStatus, margin });
   return <Pill tone={mark.ready ? "signal" : "copper"}>{mark.title}</Pill>;
 }

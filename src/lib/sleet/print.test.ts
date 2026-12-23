@@ -7,7 +7,9 @@ describe("print mark", () => {
   it("is ready only when a tracked symbol encodes a verified host", () => {
     assert.equal(printMark({ tracked: true, domainStatus: "platform" }).ready, true);
     assert.match(printMark({ tracked: true, domainStatus: "platform" }).reason, /Sleet hostname/);
-    assert.equal(printMark({ tracked: true, domainStatus: "verified" }).title, "Print ready");
+    assert.equal(printMark({ tracked: true, domainStatus: "verified", margin: 2 }).ready, false);
+    assert.match(printMark({ tracked: true, domainStatus: "verified", margin: 2 }).reason, /quiet zone/i);
+    assert.equal(printMark({ tracked: true, domainStatus: "platform", margin: 4 }).ready, true);
     const pending = printMark({ tracked: true, domainStatus: "pending" });
     assert.equal(pending.ready, false);
     assert.match(pending.reason, /pending/);

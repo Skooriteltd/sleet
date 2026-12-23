@@ -10,10 +10,14 @@ import {
   Gs1Fields,
   LinkFields,
   MarketFields,
+  OfferFields,
   PhoneFields,
+  PlaceFields,
   SmartFields,
   SmsFields,
+  SocialFields,
   TextFields,
+  VideoFields,
   WifiFields,
 } from "@/components/studio/payload-forms";
 import { createCode, fetchCampaigns, fetchSettings, fetchTouchpoints, updateCode } from "@/lib/sleet/fns";
@@ -26,6 +30,7 @@ import {
   defaultTracked,
   emptyPayload,
   fromLocalInput,
+  mustTrack,
   nativeContent,
   randomSlug,
   symbolPath,
@@ -71,6 +76,8 @@ function toInput(code: CodeRow): CodeInput {
     fenceLat: code.fenceLat,
     fenceLng: code.fenceLng,
     fenceRadiusM: code.fenceRadiusM,
+    nextUrl: code.nextUrl,
+    switchAt: code.switchAt,
   };
 }
 
@@ -78,7 +85,7 @@ function blank(kind: Kind): CodeInput {
   return {
     name: "",
     kind,
-    tracked: kind === "smart" ? true : defaultTracked(kind),
+    tracked: mustTrack(kind) ? true : defaultTracked(kind),
     slug: "",
     touchpointId: null,
     campaignId: null,
@@ -104,6 +111,8 @@ function blank(kind: Kind): CodeInput {
     fenceLat: null,
     fenceLng: null,
     fenceRadiusM: null,
+    nextUrl: "",
+    switchAt: null,
   };
 }
 
@@ -123,7 +132,6 @@ export function Composer({ initial, kind }: { initial?: CodeRow; kind?: Kind }) 
   const [step, setStep] = useState<"content" | "ink" | "distribution">("content");
 
   const slug = input.slug.trim() || draftSlug;
-  const inheritedFence = (campaigns.data ?? []).find((row) => row.id === input.campaignId && row.fenceRadiusM != null && input.fenceLat == null && input.fenceLng == null && input.fenceRadiusM == null);
   const press = studioPress(settings.data);
   const verified = press.host;
   const printed = symbolPath({ kind: input.kind, slug, gtin: input.gtin, gs1Lot: input.gs1Lot, gs1Serial: input.gs1Serial });
@@ -165,11 +173,19 @@ export function Composer({ initial, kind }: { initial?: CodeRow; kind?: Kind }) 
   async function onSubmit() {
     setPending(true);
     setError("");
+    if (!colorsContrast(input.design.fg, input.design.bg) || !colorsContrast(input.design.eye, input.design.bg)) {
+      setPending(false);
+      setError("Foreground and background are too close to print.");
+      return;
+    }
     const payload: CodeInput = {
       ...input,
       slug: input.slug.trim() || (initial ? initial.slug : draftSlug),
       passwordAction: input.tracked ? (initial ? passwordMode : input.password.trim() ? "set" : "keep") : "clear",
       password: passwordMode === "set" || !initial ? input.password : "",
+      fenceLat: null,
+      fenceLng: null,
+      fenceRadiusM: null,
       gtin: input.kind === "gs1" ? input.gtin.trim() : "",
       gs1Lot: input.kind === "gs1" ? input.gs1Lot.trim() : "",
       gs1Serial: input.kind === "gs1" ? input.gs1Serial.trim() : "",
@@ -194,8 +210,9 @@ export function Composer({ initial, kind }: { initial?: CodeRow; kind?: Kind }) 
   }
 
   const rulesLocked = !input.tracked;
-  const showCampaign = input.kind === "link" || input.kind === "smart" || input.kind === "gs1";
-  const contrastOk = colorsContrast(input.design.fg, input.design.bg);
+  const canSwitch = input.tracked && (input.kind === "link" || input.kind === "smart" || input.kind === "place" || input.kind === "video" || input.kind === "social");
+  const showCampaign = input.kind === "link" || input.kind === "smart" || input.kind === "gs1" || input.kind === "place" || input.kind === "video" || input.kind === "social";
+  const contrastOk = colorsContrast(input.design.fg, input.design.bg) && colorsContrast(input.design.eye, input.design.bg);
 
   return (
     <div className="grid items-start gap-8 lg:grid-cols-[minmax(0,1fr)_20rem]">
@@ -229,6 +246,10 @@ export function Composer({ initial, kind }: { initial?: CodeRow; kind?: Kind }) 
             {input.kind === "link" ? (
               <LinkFields payload={input.payload} onChange={patchPayload} iosUrl={input.iosUrl} androidUrl={input.androidUrl} desktopUrl={input.desktopUrl} onDevice={patch} />
             ) : null}
+            {input.kind === "video" ? <VideoFields payload={input.payload} onChange={patchPayload} /> : null}
+            {input.kind === "social" ? <SocialFields payload={input.payload} onChange={patchPayload} /> : null}
+            {input.kind === "place" ? <PlaceFields payload={input.payload} onChange={patchPayload} /> : null}
+            {input.kind === "offer" ? <OfferFields payload={input.payload} onChange={patchPayload} /> : null}
             {input.kind === "smart" ? (
               <SmartFields payload={input.payload} onChange={patchPayload} iosUrl={input.iosUrl} androidUrl={input.androidUrl} desktopUrl={input.desktopUrl} onDevice={patch} />
             ) : null}
@@ -275,7 +296,7 @@ export function Composer({ initial, kind }: { initial?: CodeRow; kind?: Kind }) 
               <Field label="Eyes"><Input type="color" value={input.design.eye} onChange={(e) => patchDesign({ eye: e.target.value })} /></Field>
               <Field label="Background"><Input type="color" value={input.design.bg} onChange={(e) => patchDesign({ bg: e.target.value })} /></Field>
             </div>
-            {contrastOk ? null : <p className="text-sm text-copper">Those colors are too close. Save will keep the last pair that still scans.</p>}
+            {contrastOk ? null : <p className="text-sm text-copper">Those colors are too close. Save will not keep this pair.</p>}
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Body">
                 <Select value={input.design.modules} onChange={(e) => patchDesign({ modules: e.target.value as ModuleStyle })}>
@@ -313,11 +334,11 @@ export function Composer({ initial, kind }: { initial?: CodeRow; kind?: Kind }) 
                   <option value="circle">Circle</option>
                 </Select>
               </Field>
-              <Field label="Quiet zone">
+              <Field label="Quiet zone" hint={input.design.margin < 4 ? "Under 4 modules is not for print." : "4 modules is the press default."}>
                 <Select value={String(input.design.margin)} onChange={(e) => patchDesign({ margin: Number(e.target.value) })}>
-                  <option value="1">Tight</option>
-                  <option value="2">Standard</option>
-                  <option value="4">Generous</option>
+                  <option value="4">4 modules — press default</option>
+                  <option value="2">2 modules — not for print</option>
+                  <option value="1">1 module — not for print</option>
                 </Select>
               </Field>
             </div>
@@ -342,10 +363,14 @@ export function Composer({ initial, kind }: { initial?: CodeRow; kind?: Kind }) 
           <div className="space-y-8">
             <section className="space-y-4">
               <h2 className="font-display text-2xl">How it is printed</h2>
-              {input.kind === "smart" ? (
-                <p className="text-sm text-muted">Smart links are always tracked. Routing happens when someone scans, not in the ink.</p>
-              ) : input.kind === "gs1" ? (
-                <p className="text-sm text-muted">A Digital Link is always tracked. The pack stays. The product page, the instructions, and the passport can change.</p>
+              {mustTrack(input.kind) ? (
+                <p className="text-sm text-muted">
+                  {input.kind === "smart"
+                    ? "Smart links are always tracked. Routing happens when someone scans, not in the ink."
+                    : input.kind === "gs1"
+                      ? "A Digital Link is always tracked. The pack stays. The product page, the instructions, and the passport can change."
+                      : "This type stays tracked. The printed path stays. The page it opens can change."}
+                </p>
               ) : (
                 <label className="flex items-start gap-3 text-sm">
                   <input type="checkbox" className="mt-1 h-4 w-4" checked={input.tracked} onChange={(e) => patch({ tracked: e.target.checked })} />
@@ -432,15 +457,29 @@ export function Composer({ initial, kind }: { initial?: CodeRow; kind?: Kind }) 
                   <Field label="Expired message">
                     <Textarea value={input.expiredMessage} onChange={(e) => patch({ expiredMessage: e.target.value })} />
                   </Field>
-                  <Field label="Fence latitude" hint={inheritedFence ? `The campaign fences to ${inheritedFence.fenceLat}, ${inheritedFence.fenceLng} · ${inheritedFence.fenceRadiusM} m unless you set one here.` : "Leave all three blank for no fence. The phone asks for location. The point is not stored."}>
-                    <Input inputMode="decimal" value={input.fenceLat ?? ""} onChange={(e) => patch({ fenceLat: e.target.value === "" ? null : Number(e.target.value) })} placeholder="6.4541" />
-                  </Field>
-                  <Field label="Fence longitude">
-                    <Input inputMode="decimal" value={input.fenceLng ?? ""} onChange={(e) => patch({ fenceLng: e.target.value === "" ? null : Number(e.target.value) })} placeholder="3.3947" />
-                  </Field>
-                  <Field label="Radius in metres" hint="50 to 500,000. Outside this circle the destination stays closed.">
-                    <Input inputMode="numeric" value={input.fenceRadiusM ?? ""} onChange={(e) => patch({ fenceRadiusM: e.target.value === "" ? null : Number(e.target.value) })} placeholder="150" />
-                  </Field>
+                  <p className="text-sm text-ink-soft md:col-span-2">A phone location is not a lock. Sleet does not ask for one, and it does not open or close the link because of it. Country routing still uses the network.</p>
+                  {canSwitch ? (
+                    initial?.nextUrl ? (
+                      <div className="sm:col-span-2">
+                        <p className="text-sm">Next destination: <span className="break-all font-mono text-xs">{initial.nextUrl}</span></p>
+                        <p className="mt-1 text-xs text-muted">{initial.switchAt ? `Switches at ${new Date(initial.switchAt).toLocaleString()}.` : "Waiting for a time."} The printed path stays. Clear this before choosing another.</p>
+                        {input.nextUrl ? (
+                          <Button type="button" tone="quiet" className="mt-3" onClick={() => patch({ nextUrl: "", switchAt: null })}>Clear switch</Button>
+                        ) : (
+                          <p className="mt-3 text-sm text-muted">This switch will be cleared when you save.</p>
+                        )}
+                      </div>
+                    ) : (
+                      <>
+                        <Field label="Next destination" hint="Optional. One URL, then it becomes current. Not a second schedule.">
+                          <Input value={input.nextUrl ?? ""} onChange={(e) => patch({ nextUrl: e.target.value })} placeholder="https://brand.example/next" />
+                        </Field>
+                        <Field label="Switch at" hint="UTC on the server. Blank unless a next destination is set.">
+                          <Input type="datetime-local" value={toLocalInput(input.switchAt ?? null)} onChange={(e) => patch({ switchAt: fromLocalInput(e.target.value) })} />
+                        </Field>
+                      </>
+                    )
+                  ) : null}
                 </div>
               )}
             </section>
@@ -452,7 +491,7 @@ export function Composer({ initial, kind }: { initial?: CodeRow; kind?: Kind }) 
           {pending ? "Saving…" : initial ? "Save changes" : `Create ${KIND_LABEL[input.kind].toLowerCase()}`}
         </Button>
       </div>
-      <aside className="lg:sticky lg:top-6">
+      <aside className="order-first lg:sticky lg:top-6 lg:order-none">
         <QrSheet value={symbol} design={input.design} filename={slug || "sleet"} downloads={!input.tracked || Boolean(verified)} />
         <p className="mt-3 break-all font-mono text-xs text-muted">{input.tracked ? short || "Preparing short link…" : "Static payload — not a short link."}</p>
         <p className="mt-2 text-xs text-muted">

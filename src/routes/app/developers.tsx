@@ -3,10 +3,88 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Button, Field, Input, Pill, Select, Textarea } from "@/components/ui";
 import { RedirectToSignIn } from "@/lib/auth/gates";
-import { chooseHost, claimHost, clearHost, dropKey, fetchKeys, fetchSettings, issueKey, publishHost, retireHost, updateSettings, verifyHost } from "@/lib/sleet/fns";
+import { chooseHost, claimHost, clearHost, dropGrant, dropKey, eraseStudio, fetchGrants, fetchKeys, fetchReadiness, fetchSettings, issueKey, publishHost, retireHost, saveGrant, updateSettings, verifyHost } from "@/lib/sleet/fns";
 import { studioPress } from "@/lib/sleet/hosts";
 import { challengeName, openLine, txtLine } from "@/lib/sleet/domain";
 import { API_CATALOG, SCOPES, closeSnippet, type Scope } from "@/lib/sleet/model";
+
+function People() {
+  const queryClient = useQueryClient();
+  const grants = useQuery({ queryKey: ["grants"], queryFn: () => fetchGrants() });
+  const [email, setEmail] = useState("");
+  const [role, setRole] = useState("viewer");
+  const [error, setError] = useState("");
+  if (grants.data && grants.data.role !== "owner") return null;
+  return (
+    <section className="space-y-4 border border-line bg-surface p-4 md:p-5">
+      <h2 className="font-medium">People</h2>
+      <p className="text-sm text-muted">An editor can create and edit. A viewer can read reports and cannot change anything. Neither can erase the workspace or change the host. While the invite is active, that person sees this workspace instead of their own.</p>
+      <ul className="space-y-2">
+        {(grants.data?.grants ?? []).map((grant) => (
+          <li key={grant.id} className="flex items-center justify-between gap-3 border border-line px-3 py-2">
+            <span className="min-w-0 truncate text-sm">{grant.email} · {grant.role}</span>
+            <Button tone="quiet" className="h-9" onClick={() => void dropGrant({ data: grant.id }).then(() => queryClient.invalidateQueries({ queryKey: ["grants"] }))}>Remove</Button>
+          </li>
+        ))}
+      </ul>
+      <form
+        className="flex flex-wrap items-end gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          setError("");
+          void saveGrant({ data: { email, role } }).then(async (result) => {
+            if ("error" in result && result.error) {
+              setError(result.error);
+              return;
+            }
+            setEmail("");
+            await queryClient.invalidateQueries({ queryKey: ["grants"] });
+          });
+        }}
+      >
+        <Field label="Email">
+          <Input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required className="w-64" />
+        </Field>
+        <Field label="Role">
+          <Select value={role} onChange={(event) => setRole(event.target.value)}>
+            <option value="viewer">Viewer</option>
+            <option value="editor">Editor</option>
+          </Select>
+        </Field>
+        <Button type="submit" tone="ink">Invite</Button>
+      </form>
+      {error ? <p className="text-sm text-danger">{error}</p> : null}
+    </section>
+  );
+}
+
+function Readiness() {
+  const query = useQuery({ queryKey: ["readiness"], queryFn: () => fetchReadiness() });
+  if (!query.data) return null;
+  return (
+    <section className="border border-line bg-surface">
+      <div className="border-b border-line px-4 py-3">
+        <h2 className="font-medium">{query.data.production ? "Production checks" : "What production will require"}</h2>
+        <p className="text-xs text-muted">
+          {query.data.production ? "Blocked items stop a safe open." : "This preview is not a production deploy. Secrets are not shown."}
+        </p>
+      </div>
+      <ul className="divide-y divide-line">
+        {query.data.checks.map((check) => (
+          <li key={check.id} className="flex items-start justify-between gap-3 px-4 py-3">
+            <div className="min-w-0">
+              <p className="font-medium">{check.label}</p>
+              <p className="text-sm text-muted">{check.detail}</p>
+            </div>
+            <Pill tone={check.state === "ready" ? "signal" : check.state === "blocked" ? "danger" : "copper"}>
+              {check.state === "ready" ? "Ready" : check.state === "blocked" ? "Blocked" : "Dev"}
+            </Pill>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
 
 export const Route = createFileRoute("/app/developers")({ component: DevelopersPage });
 
@@ -24,10 +102,21 @@ function DevelopersPage() {
   const [path, setPath] = useState("/api/v1/codes");
   const [body, setBody] = useState('{\n  "name": "From the console",\n  "kind": "link",\n  "tracked": true,\n  "payload": { "url": "https://example.com/hello" }\n}');
   const [method, setMethod] = useState("GET");
+  const [idempotencyKey, setIdempotencyKey] = useState("");
   const [response, setResponse] = useState("");
   const [error, setError] = useState("");
   const [catalog, setCatalog] = useState("");
   const [catalogError, setCatalogError] = useState("");
+  const [erasing, setErasing] = useState(false);
+
+  async function onErase() {
+    if (!window.confirm("Erase every symbol, scan, key, and webhook in this studio? This cannot be undone.")) return;
+    setErasing(true);
+    setError("");
+    await eraseStudio();
+    setErasing(false);
+    await queryClient.invalidateQueries();
+  }
 
   const err = settings.error ?? keys.error;
   if (err) {
@@ -98,9 +187,11 @@ function DevelopersPage() {
       headers["content-type"] = "application/json";
       payload = body;
     }
+    if (method === "POST" && idempotencyKey.trim()) headers["idempotency-key"] = idempotencyKey.trim();
     const res = await fetch(path.startsWith("/") ? path : `/${path}`, { method, headers, body: payload });
     const text = await res.text();
-    setResponse(`${res.status}\n${text}`);
+    const retry = res.headers.get("retry-after");
+    setResponse(`${res.status}${retry ? `\nretry-after: ${retry}` : ""}\n${text}`);
   }
 
   return (
@@ -109,7 +200,12 @@ function DevelopersPage() {
         <p className="font-mono text-xs tracking-widest text-signal">DEVELOPERS</p>
         <h1 className="mt-2 font-display text-4xl">Keys and the print host</h1>
         <p className="mt-2 max-w-2xl text-sm text-ink-soft">A tracked symbol is printed on a Sleet hostname, so a workspace can start without registering a domain. Your own hostname is optional, and it replaces the Sleet name only after it is verified.</p>
+        {settings.data?.role && settings.data.role !== "owner" ? (
+          <p className="mt-3 text-sm text-ink-soft">You are a {settings.data.role} here. The host, keys, and erase stay with the owner.</p>
+        ) : null}
       </div>
+      <People />
+      <Readiness />
       {settings.data?.admin ? (
         <section className="space-y-4 border border-line bg-surface p-4 md:p-5">
           <h2 className="font-medium">Hostnames for every workspace</h2>
@@ -299,7 +395,7 @@ function DevelopersPage() {
       <section>
         <h2 className="font-display text-2xl">Reference</h2>
         <div className="mt-3 overflow-x-auto border border-line">
-          <table className="w-full min-w-[36rem] text-left text-sm">
+          <table className="w-full text-left text-sm">
             <thead className="bg-paper-2 text-muted">
               <tr>
                 <th className="px-3 py-3 font-medium">Method</th>
@@ -312,7 +408,7 @@ function DevelopersPage() {
               {API_CATALOG.map((row) => (
                 <tr key={row.method + row.path} className="border-t border-line">
                   <td className="px-3 py-3 font-mono text-xs">{row.method}</td>
-                  <td className="px-3 py-3 font-mono text-xs">{row.path}</td>
+                  <td className="px-3 py-3 font-mono text-xs break-all">{row.path}</td>
                   <td className="px-3 py-3">{row.scope}</td>
                   <td className="px-3 py-3 text-ink-soft">{row.summary}</td>
                 </tr>
@@ -331,11 +427,23 @@ function DevelopersPage() {
           <select className="h-11 rounded-md border border-line bg-surface px-3 text-sm" value={method} onChange={(e) => setMethod(e.target.value)}>
             {["GET", "POST", "PATCH", "DELETE"].map((item) => <option key={item}>{item}</option>)}
           </select>
-          <Input className="min-w-64 flex-1" value={path} onChange={(e) => setPath(e.target.value)} />
+          <Input className="w-full min-w-0 sm:flex-1" value={path} onChange={(e) => setPath(e.target.value)} />
           <Button tone="ink" disabled={!tryKey.trim()} onClick={() => void send()}>Send</Button>
         </div>
+        {method === "POST" ? (
+          <Field label="Idempotency-Key" hint="Optional. The same key and body replay for 24 hours. A different body is rejected. A create that never finished can be retried after 60 seconds.">
+            <Input value={idempotencyKey} onChange={(e) => setIdempotencyKey(e.target.value)} placeholder="order-1842" />
+          </Field>
+        ) : null}
         {method !== "GET" ? <Textarea value={body} onChange={(e) => setBody(e.target.value)} className="font-mono" /> : null}
         {response ? <pre className="overflow-x-auto rounded-md bg-ink p-4 font-mono text-xs text-paper">{response}</pre> : null}
+      </section>
+      <section className="space-y-3 border border-line bg-surface p-4">
+        <h2 className="font-display text-2xl">Erase studio data</h2>
+        <p className="max-w-xl text-sm text-ink-soft">Deletes symbols, scans, keys, webhooks, and placements for this account. The sign-in itself stays.</p>
+        <Button tone="quiet" className="min-h-11 w-full sm:w-auto" disabled={erasing} onClick={() => void onErase()}>
+          {erasing ? "Erasing…" : "Erase studio data"}
+        </Button>
       </section>
       {error ? <p className="text-sm text-danger">{error}</p> : null}
       {settings.isLoading ? <p className="text-sm text-muted">Loading workspace…</p> : null}

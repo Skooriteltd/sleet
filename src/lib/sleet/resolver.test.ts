@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { hostOk, isHomepage, normalizeHost, txtMatches } from "./domain.ts";
+import { createHmac } from "node:crypto";
 import { attachScanToken, scanTokenOk, signScanToken } from "./scan-token.ts";
+import { signingSecret } from "./runtime.ts";
 
 describe("print host", () => {
   it("accepts a public hostname and refuses a local one", () => {
@@ -40,5 +42,8 @@ describe("scan close token", () => {
     assert.equal(id, "scan_abc");
     assert.equal(scanTokenOk(id, sig), true);
     assert.equal(url.searchParams.get("utm_source"), "print");
+    const forged = createHmac("sha256", "sleet-scan-token-v1").update("sleet-scan:v1:scan_abc").digest("base64url").slice(0, 32);
+    assert.equal(scanTokenOk("scan_abc", forged), false);
+    assert.notEqual(signingSecret(), "sleet-scan-token-v1");
   });
 });

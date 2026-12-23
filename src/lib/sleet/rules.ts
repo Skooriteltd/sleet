@@ -11,6 +11,55 @@ export function webhookBackoffSeconds(attempts: number): number | null {
   return steps[Math.max(0, attempts - 1)] ?? 1800;
 }
 
+/** Hook ids already stored on a job after a partial success. */
+export function deliveredHookIds(payload: unknown): string[] {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return [];
+  const raw = (payload as { _delivered?: unknown })._delivered;
+  if (!Array.isArray(raw)) return [];
+  const ids: string[] = [];
+  for (const id of raw) {
+    if (typeof id === "string" && id.length > 0 && id.length <= 80 && !ids.includes(id)) ids.push(id);
+    if (ids.length >= 50) break;
+  }
+  return ids;
+}
+
+export function pendingWebhookIds(hookIds: readonly string[], deliveredIds: readonly string[]): string[] {
+  const done = new Set(deliveredIds);
+  return hookIds.filter((id) => !done.has(id));
+}
+
+/** Keep the event body and record which endpoints already accepted it. */
+export function withDelivered(payload: unknown, ids: readonly string[]): Record<string, unknown> {
+  const base: Record<string, unknown> =
+    payload && typeof payload === "object" && !Array.isArray(payload)
+      ? { ...(payload as Record<string, unknown>) }
+      : { data: payload };
+  base._delivered = deliveredHookIds({ _delivered: [...ids] });
+  return base;
+}
+
+/** The JSON a receiver sees. Job bookkeeping stays off the body. */
+export function webhookEnvelope(
+  event: string,
+  data: unknown,
+  createdAt: string,
+  fallbackId: string,
+): { id: string; body: string } {
+  const record = data && typeof data === "object" && !Array.isArray(data) ? (data as Record<string, unknown>) : null;
+  const wrapped = Boolean(record && "id" in record && "data" in record);
+  const id = wrapped && typeof record?.id === "string" && record.id ? record.id : fallbackId;
+  return {
+    id,
+    body: JSON.stringify({
+      id,
+      type: event,
+      created_at: createdAt,
+      data: wrapped ? record?.data : data,
+    }),
+  };
+}
+
 export function pickDestination(
   code: Pick<CodeRow, "iosUrl" | "androidUrl" | "desktopUrl" | "payload">,
   ua: { os: string; device: string },

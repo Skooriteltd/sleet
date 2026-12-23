@@ -22,7 +22,7 @@ const ROWS = [
   },
   {
     title: "Scoped keys",
-    body: "A partner can read symbols, write them, or see scan detail. Summary analytics never include individual scans. Scan rows never include an IP address.",
+    body: "A partner can read symbols, write them, or see scan detail. Summary analytics never include individual scans. Scan rows never store the raw IP. Device, language, and country stay for the retention window. A keyed hash stays so a return visit is not counted as a new person.",
   },
   {
     title: "Rules that survive the print run",
@@ -30,7 +30,7 @@ const ROWS = [
   },
   {
     title: "One symbol for the pack",
-    body: "A GS1 Digital Link carries the GTIN. The same print can open the product page, the instructions, or a passport, and a scan in France can land somewhere else than one in Germany. The country is stored as a two-letter code. The IP is not.",
+    body: "A GS1-shaped link carries the GTIN, and optionally a lot and a serial. The same print can open the product page, the instructions, or a passport, and a scan in France can land somewhere else than one in Germany. The country is stored as a two-letter code.",
   },
 ];
 
@@ -39,10 +39,10 @@ function Home() {
   useEffect(() => setPageUrl(publicPath("/")), []);
   return (
     <div className="min-h-screen bg-paper text-ink">
-      <header className="flex items-center justify-between px-5 py-4 md:px-10">
+      <header className="flex items-center justify-between gap-3 px-5 py-4 md:px-10">
         <Wordmark />
-        <nav className="flex items-center gap-2">
-          <Link to="/make" className="inline-flex h-11 items-center px-3 text-sm text-ink-soft">
+        <nav className="flex items-center gap-1">
+          <Link to="/make" className="hidden h-11 items-center px-3 text-sm text-ink-soft sm:inline-flex">
             Make a symbol
           </Link>
           <AuthNav />
@@ -51,7 +51,7 @@ function Home() {
       <section className="mx-auto grid max-w-6xl items-end gap-10 px-5 pb-8 pt-6 md:grid-cols-12 md:px-10 md:pt-14">
         <div className="md:col-span-7">
           <p className="font-mono text-xs tracking-widest text-signal">API-FIRST QR STUDIO</p>
-          <h1 className="mt-4 font-display text-5xl leading-tight text-ink md:text-7xl">Print it once. Change it forever.</h1>
+          <h1 className="mt-4 font-display text-4xl leading-tight text-ink sm:text-5xl md:text-7xl">Print it once. Change it forever.</h1>
           <p className="mt-6 max-w-xl text-lg text-ink-soft">
             Sleet is the ledger for codes that live on paper, packaging, and places. Dynamic links, scan analytics, expiry, and offline yield — with an API your stack can call directly.
           </p>

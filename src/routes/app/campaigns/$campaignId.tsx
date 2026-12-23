@@ -2,7 +2,7 @@ import { Link, createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { ScanChart } from "@/components/studio/chart";
-import { CountryList, WindowBar, windowLabel } from "@/components/studio/report";
+import { CountryList, ExportScans, HourStrip, PlaceList, WindowBar, windowLabel } from "@/components/studio/report";
 import { Button, Field, Input, Pill, Textarea } from "@/components/ui";
 import { RedirectToSignIn } from "@/lib/auth/gates";
 import { fetchCampaign, fetchCampaignAnalytics, removeCampaign, saveCampaign } from "@/lib/sleet/fns";
@@ -106,7 +106,7 @@ function CampaignPage() {
       <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Metric label="Members" value={String(campaign.members)} hint="All time" />
         <Metric label="Scans" value={String(campaign.scans)} hint="All time" />
-        <Metric label="Unique" value={String(campaign.uniques)} hint="All time" />
+        <Metric label="Unique users" value={String(campaign.uniques)} hint="All time. One device and network. Not a named person." />
         <Metric label="Closed" value={String(campaign.closed)} hint="All time" />
       </dl>
 
@@ -117,16 +117,19 @@ function CampaignPage() {
             <p className="text-xs text-muted">{windowLabel(span)}. The same report the analytics endpoint returns.</p>
           </div>
           <WindowBar span={span} onChange={setSpan} />
+          <ExportScans span={span} campaignId={campaign.id} />
         </div>
         {analytics.data ? (
           <>
             <dl className="grid gap-3 sm:grid-cols-4">
               <Metric label="Scans" value={String(analytics.data.totals.scans)} hint={`${analytics.data.totals.previous} in the previous window`} />
-              <Metric label="Unique" value={String(analytics.data.totals.unique)} />
+              <Metric label="Unique users" value={String(analytics.data.totals.unique)} hint="One device and network on this code. Not a named person." />
               <Metric label="Closed" value={String(analytics.data.totals.closed)} />
               <Metric label="Members" value={String(analytics.data.members.length)} />
             </dl>
             <ScanChart data={analytics.data.series} />
+            <HourStrip rows={analytics.data.hours} />
+            <PlaceList rows={analytics.data.places} unplaced={analytics.data.unplaced} />
             <CountryList rows={analytics.data.countries} total={analytics.data.totals.scans} />
           </>
         ) : (
@@ -141,9 +144,6 @@ function CampaignPage() {
         paused={campaign.pausedMessage}
         scheduled={campaign.scheduledMessage}
         message={campaign.expiredMessage}
-        lat={campaign.fenceLat}
-        lng={campaign.fenceLng}
-        radius={campaign.fenceRadiusM}
         busy={busy}
         onSave={(value) => void save(value)}
       />
@@ -152,7 +152,7 @@ function CampaignPage() {
         <div className="border-b border-line px-4 py-3">
           <h2 className="font-medium">Symbols</h2>
         </div>
-        <table className="w-full min-w-[36rem] text-left text-sm">
+        <table className="w-full text-left text-sm">
           <thead className="text-muted">
             <tr>
               <th className="px-4 py-3 font-medium">Symbol</th>
@@ -167,8 +167,8 @@ function CampaignPage() {
               <tr key={code.id} className="border-t border-line">
                 <td className="px-4 py-3"><Link to="/app/codes/$codeId" params={{ codeId: code.id }} className="font-medium">{code.name}</Link></td>
                 <td className="px-3 py-3">{code.effective}</td>
-                <td className="px-3 py-3 tabular-nums">{analytics.data?.members.find((row) => row.id === code.id)?.scans ?? code.scanCount}</td>
-                <td className="px-4 py-3 tabular-nums">{analytics.data?.members.find((row) => row.id === code.id)?.unique ?? code.uniqueCount}</td>
+                <td className="px-3 py-3 tabular-nums">{analytics.data ? (analytics.data.members.find((row) => row.id === code.id)?.scans ?? 0) : "—"}</td>
+                <td className="px-4 py-3 tabular-nums">{analytics.data ? (analytics.data.members.find((row) => row.id === code.id)?.unique ?? 0) : "—"}</td>
               </tr>
             ))}
           </tbody>
@@ -185,9 +185,6 @@ function Editor({
   paused,
   scheduled,
   message,
-  lat,
-  lng,
-  radius,
   busy,
   onSave,
 }: {
@@ -197,9 +194,6 @@ function Editor({
   paused: string;
   scheduled: string;
   message: string;
-  lat: number | null;
-  lng: number | null;
-  radius: number | null;
   busy: boolean;
   onSave: (value: { name: string; startsAt: string | null; expiresAt: string | null; pausedMessage: string; scheduledMessage: string; expiredMessage: string; fenceLat: number | null; fenceLng: number | null; fenceRadiusM: number | null }) => void;
 }) {
@@ -209,9 +203,6 @@ function Editor({
   const [draftPaused, setPaused] = useState(paused);
   const [draftScheduled, setScheduled] = useState(scheduled);
   const [draftMessage, setMessage] = useState(message);
-  const [draftLat, setLat] = useState(lat == null ? "" : String(lat));
-  const [draftLng, setLng] = useState(lng == null ? "" : String(lng));
-  const [draftRadius, setRadius] = useState(radius == null ? "" : String(radius));
   return (
     <form
       className="grid gap-4 border border-line bg-surface p-4 md:grid-cols-2 md:p-5"
@@ -224,18 +215,16 @@ function Editor({
           pausedMessage: draftPaused,
           scheduledMessage: draftScheduled,
           expiredMessage: draftMessage,
-          fenceLat: draftLat === "" ? null : Number(draftLat),
-          fenceLng: draftLng === "" ? null : Number(draftLng),
-          fenceRadiusM: draftRadius === "" ? null : Number(draftRadius),
+          fenceLat: null,
+          fenceLng: null,
+          fenceRadiusM: null,
         });
       }}
     >
       <Field label="Name"><Input value={draftName} onChange={(e) => setName(e.target.value)} /></Field>
       <Field label="Starts"><Input type="datetime-local" value={draftStarts} onChange={(e) => setStarts(e.target.value)} /></Field>
       <Field label="Expires"><Input type="datetime-local" value={draftExpires} onChange={(e) => setExpires(e.target.value)} /></Field>
-      <Field label="Fence latitude" hint="Blank means no campaign fence. A symbol with its own circle keeps that one."><Input inputMode="decimal" value={draftLat} onChange={(e) => setLat(e.target.value)} placeholder="6.4541" /></Field>
-      <Field label="Fence longitude"><Input inputMode="decimal" value={draftLng} onChange={(e) => setLng(e.target.value)} placeholder="3.3947" /></Field>
-      <Field label="Radius in metres" hint="50 to 500,000. Members without their own fence use this circle."><Input inputMode="numeric" value={draftRadius} onChange={(e) => setRadius(e.target.value)} placeholder="150" /></Field>
+      <p className="text-sm text-ink-soft md:col-span-2">A phone location is not a lock. It is not saved, and it does not open or close a member symbol. Country routing still uses the network.</p>
       <Field label="Paused" hint="Shown while the campaign is deactivated. Blank keeps the default."><Textarea value={draftPaused} onChange={(e) => setPaused(e.target.value)} /></Field>
       <Field label="Not live yet" hint="Shown before the start date. Blank keeps the default."><Textarea value={draftScheduled} onChange={(e) => setScheduled(e.target.value)} /></Field>
       <Field label="Expired" hint="Shown after the expiry, unless the symbol has its own message."><Textarea value={draftMessage} onChange={(e) => setMessage(e.target.value)} /></Field>

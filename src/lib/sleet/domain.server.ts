@@ -1,6 +1,6 @@
 import { Resolver } from "node:dns/promises";
 import { hostProofOk } from "./scan-token";
-import { assertPublicWebhook } from "./guard.server";
+import { pinnedFetch } from "./guard.server";
 
 export async function txtRecords(name: string): Promise<string[]> {
   const resolver = new Resolver();
@@ -9,20 +9,14 @@ export async function txtRecords(name: string): Promise<string[]> {
   return rows.map((parts) => parts.join(""));
 }
 
-/** True only when https://host answers with this studio's proof. Redirects do not count. */
+/** True only when https://host answers with this studio's proof. Redirects do not count. The socket is pinned to the resolved address. */
 export async function studioOpened(host: string, token: string): Promise<boolean> {
-  const url = `https://${host}/api/sleet/host`;
-  if (await assertPublicWebhook(url)) return false;
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 4000);
+  const result = await pinnedFetch(`https://${host}/api/sleet/host`, { timeoutMs: 4000 });
+  if ("error" in result || result.status !== 200) return false;
   try {
-    const res = await fetch(url, { redirect: "manual", signal: ctrl.signal, headers: { accept: "application/json" } });
-    if (res.status !== 200) return false;
-    const body = (await res.json().catch(() => null)) as { sleet?: unknown } | null;
-    return hostProofOk(host, token, typeof body?.sleet === "string" ? body.sleet : "");
+    const body = JSON.parse(result.body) as { sleet?: unknown };
+    return hostProofOk(host, token, typeof body.sleet === "string" ? body.sleet : "");
   } catch {
     return false;
-  } finally {
-    clearTimeout(timer);
   }
 }

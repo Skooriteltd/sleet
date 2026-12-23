@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { defaultDesign, effectiveStatus, emptyPayload, hasScope, validateInput, type CodeInput } from "./model.ts";
 import { decodeCursor, encodeCursor } from "./page.ts";
-import { httpRedirect, webhookBackoffSeconds } from "./rules.ts";
+import { httpRedirect, pendingWebhookIds, webhookBackoffSeconds, webhookEnvelope, withDelivered } from "./rules.ts";
 
 function link(over: Partial<CodeInput> = {}): CodeInput {
   return {
@@ -81,6 +81,18 @@ describe("webhook retry", () => {
     assert.equal(webhookBackoffSeconds(1), 30);
     assert.equal(webhookBackoffSeconds(4), 1800);
     assert.equal(webhookBackoffSeconds(5), null);
+  });
+
+  it("does not send an event again to an endpoint that already accepted it", () => {
+    const payload = withDelivered({ id: "evt_1", data: { ok: true } }, ["wh_a"]);
+    assert.deepEqual(pendingWebhookIds(["wh_a", "wh_b"], ["wh_a"]), ["wh_b"]);
+    const next = withDelivered(payload, ["wh_a", "wh_b"]);
+    assert.deepEqual(next._delivered, ["wh_a", "wh_b"]);
+    const mailed = webhookEnvelope("scan.recorded", next, "2026-01-01T00:00:00.000Z", "evt_fallback");
+    assert.equal(mailed.id, "evt_1");
+    assert.equal(mailed.body.includes("_delivered"), false);
+    assert.equal(mailed.body.includes("wh_a"), false);
+    assert.match(mailed.body, /"data":\{"ok":true\}/);
   });
 });
 

@@ -48,7 +48,12 @@ export function normalizeGtin(value: string): string {
   return gtinCheckDigit(padded.slice(0, 13)) === Number(padded[13]) ? padded : "";
 }
 
-const QUALIFIER = /^[A-Za-z0-9_-]{1,20}$/;
+const QUALIFIER = /^[\x21-\x7E]{1,20}$/;
+
+/** GS1 AI value for lot (10) and serial (21). Printable ASCII, no slash or space, 1–20. */
+export function qualifierOk(value: string): boolean {
+  return QUALIFIER.test(value) && !value.includes("/");
+}
 
 export function parseGs1Path(pathname: string): { gtin: string; lot: string; serial: string } | null {
   const parts = pathname.split("/").filter(Boolean).map((part) => decodeURIComponent(part));
@@ -60,7 +65,7 @@ export function parseGs1Path(pathname: string): { gtin: string; lot: string; ser
   for (let i = 2; i < parts.length; i += 2) {
     const ai = parts[i];
     const value = parts[i + 1] ?? "";
-    if (!QUALIFIER.test(value)) return null;
+    if (!qualifierOk(value)) return null;
     if (ai === "10" && !lot) lot = value;
     else if (ai === "21" && !serial) serial = value;
     else return null;
@@ -73,4 +78,19 @@ export function gs1Path(gtin: string, lot = "", serial = ""): string {
   if (lot) path += `/10/${encodeURIComponent(lot)}`;
   if (serial) path += `/21/${encodeURIComponent(serial)}`;
   return path;
+}
+
+export function linksetDocument(
+  anchor: string,
+  routes: { linkType: string; url: string; lang: string; region: string }[],
+): { linkset: Record<string, unknown>[] } {
+  const entry: Record<string, unknown> = { anchor: anchor.split("?")[0] ?? anchor };
+  for (const rule of routes) {
+    const key = linkTypeVoc(rule.linkType || "gs1:pip");
+    const list = (entry[key] as { href: string; hreflang?: string[] }[] | undefined) ?? [];
+    const langtag = [rule.lang, rule.region].filter(Boolean).join("-");
+    list.push(langtag ? { href: rule.url, hreflang: [langtag] } : { href: rule.url });
+    entry[key] = list;
+  }
+  return { linkset: [entry] };
 }

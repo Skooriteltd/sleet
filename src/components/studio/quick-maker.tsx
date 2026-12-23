@@ -23,9 +23,15 @@ export function QuickMaker() {
 
   const contrastOk = colorsContrast(fg, bg);
   const value = text.trim();
+  const [drawn, setDrawn] = useState(value);
 
   useEffect(() => {
-    if (!value) {
+    const handle = window.setTimeout(() => setDrawn(value), 40);
+    return () => window.clearTimeout(handle);
+  }, [value]);
+
+  useEffect(() => {
+    if (!drawn) {
       setSvg("");
       setFault("");
       return;
@@ -43,7 +49,7 @@ export function QuickMaker() {
       eyes: "square",
       logo: "",
     };
-    void renderQrSvg(value, design)
+    void renderQrSvg(drawn, design)
       .then((next) => {
         if (!live) return;
         setSvg(next.replace(/<\?xml[^>]*>/, ""));
@@ -57,7 +63,7 @@ export function QuickMaker() {
     return () => {
       live = false;
     };
-  }, [value, fg, bg, ecc]);
+  }, [drawn, fg, bg, ecc]);
 
   const status = !value
     ? "Waiting for a URL or some text."
@@ -65,7 +71,7 @@ export function QuickMaker() {
       ? fault
       : contrastOk
         ? "Symbol updated."
-        : "Symbol updated. Those colors may be too close to scan.";
+        : "Those colors are too close to print. Download stays off.";
 
   return (
     <div className="grid items-start gap-8 lg:grid-cols-[minmax(0,1fr)_20rem]">
@@ -108,7 +114,7 @@ export function QuickMaker() {
         </div>
         {contrastOk ? null : (
           <p className="text-sm text-copper" role="status">
-            Foreground and background are close. The symbol may not scan.
+            Foreground and background are too close to print. Download stays off.
           </p>
         )}
         <Field label="Size" hint={`PNG downloads at ${size} × ${size} pixels. The preview scales to fit.`}>
@@ -158,7 +164,7 @@ export function QuickMaker() {
             )}
           </div>
           <div className="border-t border-line p-3">
-            <Button tone="ink" className="w-full" disabled={!svg} onClick={() => void downloadPng(svg, size, bg)}>
+            <Button tone="ink" className="w-full" disabled={!svg || !contrastOk} onClick={() => void downloadPng(svg, size, bg)}>
               Download PNG
             </Button>
           </div>

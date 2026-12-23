@@ -36,6 +36,12 @@
     background: var(--color-paper);
     color: var(--color-ink);
   }
+  input,
+  select,
+  textarea {
+    min-width: 0;
+    max-width: 100%;
+  }
   button:not(:disabled),
   [role="button"]:not(:disabled) {
     cursor: pointer;

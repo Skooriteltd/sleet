@@ -1,14 +1,13 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { env } from "@/lib/env.server";
 import { cronRequestAllowed } from "@/lib/sleet/cron";
+import { purgeExpiredScans } from "@/lib/sleet/data.server";
 import { runWebhookWorkerTick, startWebhookWorker } from "@/lib/sleet/worker.server";
 
 function authorized(request: Request): boolean {
   return cronRequestAllowed({
     authorization: request.headers.get("authorization"),
-    vercelCron: request.headers.get("x-vercel-cron"),
-    onVercel: process.env.VERCEL === "1",
-    secret: env("CRON_SECRET") ?? env("BETTER_AUTH_SECRET"),
+    secret: env("CRON_SECRET"),
   });
 }
 
@@ -16,6 +15,7 @@ async function handle({ request }: { request: Request }) {
   if (!authorized(request)) return new Response("Unauthorized", { status: 401 });
   startWebhookWorker();
   await runWebhookWorkerTick();
+  await purgeExpiredScans();
   return Response.json({ ok: true });
 }
 

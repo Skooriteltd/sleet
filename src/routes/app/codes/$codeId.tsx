@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { ScanChart } from "@/components/studio/chart";
 import { Composer } from "@/components/studio/composer";
 import { QrSheet } from "@/components/studio/qr-sheet";
-import { CountryList, ExportScans, RuleSplit, WindowBar, periodLine, windowLabel } from "@/components/studio/report";
+import { CountryList, ExportScans, HourStrip, PlaceList, RuleSplit, WindowBar, windowLabel } from "@/components/studio/report";
 import { ShareReport } from "@/components/studio/share-report";
 import { CloseCheck } from "@/components/studio/close-check";
 import { PrinterPacket } from "@/components/studio/printer-packet";
@@ -35,7 +35,7 @@ function CodePage() {
   const [copied, setCopied] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [older, setOlder] = useState<{ id: string; scannedAt: string; device: string; os: string; browser: string; outcome: string; isUnique: boolean; country: string; routeKey: string }[]>([]);
+  const [older, setOlder] = useState<{ id: string; scannedAt: string; device: string; os: string; browser: string; outcome: string; isUnique: boolean; country: string; region: string; city: string; routeKey: string }[]>([]);
   const [scanCursor, setScanCursor] = useState<string | null>(null);
   const [loadingScans, setLoadingScans] = useState(false);
 
@@ -67,7 +67,6 @@ function CodePage() {
   }
   const { code, stats } = query.data;
   const scans = [...stats.scans, ...older];
-  const period = periodLine(stats.series);
   const utm = { source: code.utmSource, medium: code.utmMedium, campaign: code.utmCampaign };
   const value = code.tracked ? short || "sleet" : nativeContent(code.kind, code.payload, utm);
   const uniqueRate = code.scanCount > 0 ? `${Math.round((code.uniqueCount / code.scanCount) * 100)}%` : "—";
@@ -75,8 +74,8 @@ function CodePage() {
   const press = studioPress(settings.data);
   const domainStatus = press.domainStatus;
   const pressHost = press.host;
-  const mark = printMark({ tracked: code.tracked, domainStatus });
-  const images = packetImages({ tracked: code.tracked, domainStatus });
+  const mark = printMark({ tracked: code.tracked, domainStatus, margin: code.design.margin });
+  const images = packetImages({ tracked: code.tracked, domainStatus, margin: code.design.margin });
   const sheet = printSheet({
     name: code.name,
     mark,
@@ -161,8 +160,8 @@ function CodePage() {
         </div>
         <div className="space-y-4">
           <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            <Metric label="Scans" value={String(code.scanCount)} />
-            <Metric label="Unique" value={String(code.uniqueCount)} />
+            <Metric label="Lifetime scans" value={String(code.scanCount)} />
+            <Metric label="Lifetime unique" value={String(code.uniqueCount)} />
             <Metric label="Unique rate" value={uniqueRate} />
             <Metric label="Cap" value={code.scanLimit == null ? "None" : String(code.scanLimit)} />
           </dl>
@@ -182,12 +181,12 @@ function CodePage() {
               <Rule label="UTM" value={utmLabel} />
               <Rule label="Opens" value={code.activeFrom ? new Date(code.activeFrom).toLocaleString() : "Immediately"} />
               <Rule label="Expires" value={code.expiresAt ? new Date(code.expiresAt).toLocaleString() : "Never"} />
-              <Rule label="Fence" value={
+              <Rule label="Area" value={
                 code.fenceRadiusM != null && code.fenceLat != null && code.fenceLng != null
-                  ? `${code.fenceLat}, ${code.fenceLng} · ${code.fenceRadiusM} m`
+                  ? "Stored from an older edit. It does not open or close the link."
                   : code.campaignFenceRadiusM != null && code.campaignFenceLat != null && code.campaignFenceLng != null
-                    ? `${code.campaignFenceLat}, ${code.campaignFenceLng} · ${code.campaignFenceRadiusM} m, from the campaign`
-                    : "None"
+                    ? "The campaign stored a point. It does not open or close the link."
+                    : "Not used"
               } />
               <Rule label="Gate" value={code.hasPassword ? "Password required" : "Open"} />
               <Rule
@@ -216,7 +215,7 @@ function CodePage() {
         <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
           <div>
             <h2 className="font-medium">{windowLabel(span)}</h2>
-            <p className="text-xs text-muted">{period.scans} scans · {period.unique} unique. Filled is every open. The line is a first visit from that device.</p>
+            <p className="text-xs text-muted">{stats.totals.scans} scans in these dates. That total stays after visit rows are deleted. {stats.totals.unique} unique users among rows still on file. Not a named person.</p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
             <WindowBar span={span} onChange={setSpan} />
@@ -233,6 +232,7 @@ function CodePage() {
           ))}
         </div>
         <ScanChart data={stats.series} />
+        <HourStrip rows={stats.hours} />
       </section>
 
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.4fr)_minmax(16rem,0.8fr)]">
@@ -244,13 +244,16 @@ function CodePage() {
           <RuleSplit rows={stats.rules} code={code} />
         </section>
         <section className="border border-line bg-surface p-4 md:p-5">
-          <h2 className="font-medium">Country</h2>
-          <p className="mt-1 mb-4 text-xs text-muted">Two-letter code. No city and no address.</p>
-          <CountryList rows={stats.countries} total={period.scans} />
+          <h2 className="font-medium">Place</h2>
+          <p className="mt-1 mb-4 text-xs text-muted">City when the network sends one. No map pin and no address.</p>
+          <PlaceList rows={stats.places} unplaced={stats.unplaced} />
+          <h2 className="mt-6 font-medium">Country</h2>
+          <p className="mt-1 mb-4 text-xs text-muted">From the edge header only. A language tag is not a country.</p>
+          <CountryList rows={stats.countries} total={stats.totals.scans} />
         </section>
       </div>
 
-      {code.kind === "link" || code.kind === "smart" || code.kind === "gs1" ? (
+      {code.kind === "link" || code.kind === "smart" || code.kind === "gs1" || code.kind === "place" || code.kind === "video" || code.kind === "social" ? (
         <WhereItLands code={code} origin={originOf(short)} />
       ) : null}
 
@@ -260,15 +263,15 @@ function CodePage() {
           <p className="text-xs text-muted">{windowLabel(span)}. No fingerprint and no address.</p>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[44rem] text-left text-sm">
+          <table className="w-full text-left text-sm">
             <thead className="text-muted">
               <tr>
                 <th className="px-4 py-3 font-medium">When</th>
-                <th className="px-3 py-3 font-medium">Device</th>
-                <th className="px-3 py-3 font-medium">Country</th>
-                <th className="px-3 py-3 font-medium">Landed</th>
+                <th className="hidden px-3 py-3 font-medium md:table-cell">Device</th>
+                <th className="px-3 py-3 font-medium">Place</th>
+                <th className="hidden px-3 py-3 font-medium lg:table-cell">Landed</th>
                 <th className="px-3 py-3 font-medium">Outcome</th>
-                <th className="px-4 py-3 font-medium">Visit</th>
+                <th className="hidden px-4 py-3 font-medium sm:table-cell">Visit</th>
               </tr>
             </thead>
             <tbody>
@@ -278,11 +281,11 @@ function CodePage() {
               {scans.map((scan) => (
                 <tr key={scan.id} className="border-t border-line">
                   <td className="px-4 py-3 font-mono text-xs text-muted">{ago(scan.scannedAt)}</td>
-                  <td className="px-3 py-3">{scan.device} · {scan.os} · {scan.browser}</td>
-                  <td className="px-3 py-3">{scan.country ? countryName(scan.country) : "—"}</td>
-                  <td className="px-3 py-3">{routeLabel(scan.routeKey) || "—"}</td>
+                  <td className="hidden px-3 py-3 md:table-cell">{scan.device} · {scan.os} · {scan.browser}</td>
+                  <td className="px-3 py-3">{[scan.city, scan.country ? countryName(scan.country) : ""].filter(Boolean).join(", ") || "—"}</td>
+                  <td className="hidden px-3 py-3 lg:table-cell">{routeLabel(scan.routeKey) || "—"}</td>
                   <td className="px-3 py-3">{scan.outcome}</td>
-                  <td className="px-4 py-3 text-muted">{scan.isUnique ? "First" : "Repeat"}</td>
+                  <td className="hidden px-4 py-3 text-muted sm:table-cell">{scan.isUnique ? "First" : "Return"}</td>
                 </tr>
               ))}
             </tbody>

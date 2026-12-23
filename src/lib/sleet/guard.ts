@@ -76,3 +76,24 @@ export function webhookUrlIssue(raw: string): string | null {
   }
   return null;
 }
+
+/** The address to dial. A mixed public/private set is refused so the connector is never handed a private target. */
+export function pinAddress(addresses: string[]): { pin: string } | { error: string } {
+  if (!addresses.length) return { error: "Webhook host did not resolve." };
+  if (addresses.some((address) => isBlockedAddress(address))) {
+    return { error: "Webhook host resolves to a private address." };
+  }
+  const pin = addresses[0];
+  if (!pin || isBlockedAddress(pin)) return { error: "Webhook host resolves to a private address." };
+  return { pin };
+}
+
+export async function connectPinned(
+  addresses: string[],
+  connect: (ip: string) => Promise<{ status: number; body: string }>,
+): Promise<{ status: number; body: string } | { error: string }> {
+  const chosen = pinAddress(addresses);
+  if ("error" in chosen) return chosen;
+  if (isBlockedAddress(chosen.pin)) return { error: "Webhook host resolves to a private address." };
+  return connect(chosen.pin);
+}

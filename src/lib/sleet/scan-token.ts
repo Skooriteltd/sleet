@@ -1,14 +1,11 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { signingSecret } from "./runtime.ts";
 
 export const SCAN_KINDS = ["review", "signup", "add_to_cart"] as const;
 export type ScanKind = (typeof SCAN_KINDS)[number];
 
-function pepper(): string {
-  return process.env.BETTER_AUTH_SECRET || process.env.SLEET_TOKEN_SECRET || "sleet-scan-token-v1";
-}
-
 export function signScanToken(scanId: string): string {
-  return createHmac("sha256", pepper()).update(`sleet-scan:v1:${scanId}`).digest("base64url").slice(0, 32);
+  return createHmac("sha256", signingSecret()).update(`sleet-scan:v1:${scanId}`).digest("base64url").slice(0, 32);
 }
 
 export function scanTokenOk(scanId: string, token: string): boolean {
@@ -29,7 +26,7 @@ export function isScanKind(value: string): value is ScanKind {
 }
 
 export function hostProof(host: string, token: string): string {
-  return createHmac("sha256", pepper()).update(`sleet-host:v1:${host}:${token}`).digest("base64url");
+  return createHmac("sha256", signingSecret()).update(`sleet-host:v1:${host}:${token}`).digest("base64url");
 }
 
 export function hostProofOk(host: string, token: string, presented: string): boolean {

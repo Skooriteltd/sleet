@@ -1,16 +1,17 @@
-import { env } from "@/lib/env.server";
-import { gateToken, getCodeByGs1, getCodeBySlug, markExpired, recentDeniedCount, recordScan, upgradeGatePassword, verifiedDomainOwner, verifyGate } from "./data.server";
+import { applyDueSwitch, gateToken, getCodeByGs1, getCodeBySlug, markExpired, recentDeniedCount, recentDeniedCountForCode, recordScan, upgradeGatePassword, verifiedDomainOwner, verifyGate } from "./data.server";
 import { deferAfterResponse, emitEvent } from "./hooks.server";
 import { httpRedirect, chooseRoute } from "./rules";
-import { canonicalLinkType, linkTypeVoc, parseGs1Path } from "./gs1";
-import { activeFence, insideFence } from "./geo";
-import { countryCode } from "./report";
+import { canonicalLinkType, linksetDocument, parseGs1Path } from "./gs1";
+import { scanPlace } from "./claims";
 import { regionFromAcceptLanguage } from "./market";
 import { attachScanToken } from "./scan-token";
 import { runWebhookWorkerTick } from "./worker.server";
 import { renderQrSvg } from "./qr-svg";
+import { trustedClientIp, trustedRequestHost } from "./client-ip";
+import { ledgerLine, retentionDays, signingSecret } from "./runtime";
 import {
   escapeHtml,
+  isHttpUrl,
   localeOf,
   nativeContent,
   parseUa,
@@ -18,6 +19,7 @@ import {
   safeEqual,
   sha256,
   slugOk,
+  withUtm,
   type CodeRow,
 } from "./model";
 
@@ -35,11 +37,13 @@ function page(opts: { kicker: string; title: string; body: string; status?: numb
       font: 16px/1.5 ui-sans-serif, system-ui, sans-serif; }
     main { max-width: 32rem; margin: 0 auto; padding: 3rem 1.25rem 4rem; }
     .kicker { font: 12px/1 ui-monospace, monospace; letter-spacing: 0.16em; text-transform: uppercase; color: #0f6e56; }
-    h1 { font: 500 2.4rem/1.15 Georgia, serif; margin: 0.75rem 0 1rem; }
-    p { color: #3c4740; }
-    a.btn, button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px;
-      padding: 0 1rem; background: #0f6e56; color: #f3faf6; text-decoration: none; border: 0; border-radius: 0.5rem;
-      font: 500 0.95rem/1 inherit; cursor: pointer; }
+    h1 { font: 500 clamp(1.7rem, 7vw, 2.4rem)/1.15 Georgia, serif; margin: 0.75rem 0 1rem; overflow-wrap: anywhere; }
+    p { color: #3c4740; overflow-wrap: anywhere; }
+    dd, .muted { overflow-wrap: anywhere; }
+    a.btn, button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; max-width: 100%;
+      padding: 0.6rem 1rem; background: #0f6e56; color: #f3faf6; text-decoration: none; border: 0; border-radius: 0.5rem;
+      font: 500 0.95rem/1.3 inherit; cursor: pointer; white-space: normal; text-align: center; }
+    .offer { margin: 0.5rem 0 0; font: 500 1.8rem/1.2 ui-monospace, monospace; letter-spacing: 0.06em; color: #121714; }
     input { width: 100%; min-height: 44px; border: 1px solid #d5dbd2; background: #fffcf7; border-radius: 0.5rem;
       padding: 0 0.75rem; font: inherit; color: inherit; }
     label { display: block; font-size: 0.9rem; margin-bottom: 0.4rem; }
@@ -57,6 +61,7 @@ function page(opts: { kicker: string; title: string; body: string; status?: numb
     <p class="kicker">${escapeHtml(opts.kicker)}</p>
     <h1>${escapeHtml(opts.title)}</h1>
     ${opts.body}
+    <p class="muted">${escapeHtml(ledgerLine(retentionDays()))}</p>
   </main>
 </body>
 </html>`;
@@ -75,30 +80,17 @@ function readCookie(header: string | null, name: string): string {
   return "";
 }
 
-function clientIp(request: Request): string {
-  const real = request.headers.get("x-real-ip")?.trim();
-  if (real) return real;
-  const fwd = request.headers.get("x-forwarded-for");
-  if (!fwd) return "";
-  const parts = fwd.split(",").map((part) => part.trim()).filter(Boolean);
-  return parts[0] ?? "";
-}
-
-function pepper(): string {
-  const configured = env("BETTER_AUTH_SECRET");
-  if (configured) return configured;
-  const slot = globalThis as typeof globalThis & { __sleetFingerprintPepper?: string };
-  if (!slot.__sleetFingerprintPepper) {
-    const bytes = new Uint8Array(32);
-    crypto.getRandomValues(bytes);
-    slot.__sleetFingerprintPepper = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
-  }
-  return slot.__sleetFingerprintPepper;
+function clientAddress(request: Request): string {
+  return trustedClientIp(request.headers, {
+    vercel: process.env.VERCEL === "1",
+    trustProxy: process.env.SLEET_TRUST_PROXY === "1",
+  });
 }
 
 async function fingerprint(codeId: string, request: Request): Promise<string> {
   const ua = request.headers.get("user-agent") ?? "";
-  return sha256(`sleet-fp:v1:${pepper()}:${codeId}:${clientIp(request) || "noip"}:${ua}`);
+  const ip = clientAddress(request) || "noip";
+  return sha256(`sleet-fp:v1:${signingSecret()}:${codeId}:${ip}:${ua}`);
 }
 
 async function landing(code: CodeRow, recorded: boolean): Promise<Response> {
@@ -113,15 +105,15 @@ async function landing(code: CodeRow, recorded: boolean): Promise<Response> {
     </dl></div>
     <p>Join this network from your device settings. The password is the whole point of the page — it is not a link that can log you in by itself.</p>`;
   } else if (code.kind === "vcard") {
-    const vcard = nativeContent("vcard", payload, utm);
-    const href = `data:text/vcard,${encodeURIComponent(vcard)}`;
+    const payload = code.payload;
     body = `<div class="card"><dl>
       <div><dt>Name</dt><dd>${escapeHtml(`${payload.firstName} ${payload.lastName}`.trim() || payload.org)}</dd></div>
       ${payload.org ? `<div><dt>Organization</dt><dd>${escapeHtml(payload.org)}</dd></div>` : ""}
       ${payload.phone ? `<div><dt>Phone</dt><dd>${escapeHtml(payload.phone)}</dd></div>` : ""}
       ${payload.email ? `<div><dt>Email</dt><dd>${escapeHtml(payload.email)}</dd></div>` : ""}
+      ${payload.address ? `<div><dt>Address</dt><dd>${escapeHtml(payload.address)}</dd></div>` : ""}
     </dl></div>
-    <p><a class="btn" href="${href}" download="contact.vcf">Save contact</a></p>`;
+    <p><a class="btn" href="${escapeHtml(`${code.slug}.vcf`)}">Save contact</a></p>`;
   } else if (code.kind === "sms") {
     body = `<p><a class="btn" href="${escapeHtml(nativeContent("sms", payload, utm))}">Send the message</a></p>`;
   } else if (code.kind === "email") {
@@ -131,12 +123,19 @@ async function landing(code: CodeRow, recorded: boolean): Promise<Response> {
   } else if (code.kind === "text") {
     body = `<div class="card"><p>${escapeHtml(payload.text)}</p></div>`;
   } else if (code.kind === "event") {
-    const ics = nativeContent("event", payload, utm);
     body = `<div class="card"><dl>
       <div><dt>When</dt><dd>${escapeHtml(payload.start || "See the calendar file")}</dd></div>
       ${payload.location ? `<div><dt>Where</dt><dd>${escapeHtml(payload.location)}</dd></div>` : ""}
     </dl></div>
-    <p><a class="btn" href="data:text/calendar,${encodeURIComponent(ics)}" download="event.ics">Add to calendar</a></p>`;
+    <p><a class="btn" href="${escapeHtml(`${code.slug}.ics`)}">Add to calendar</a></p>`;
+  } else if (code.kind === "offer") {
+    const pageUrl = payload.url.trim();
+    body = `<div class="card">
+      ${payload.offerTitle ? `<p>${escapeHtml(payload.offerTitle)}</p>` : ""}
+      <p class="offer">${escapeHtml(payload.offerCode)}</p>
+      ${payload.offerNote ? `<p>${escapeHtml(payload.offerNote)}</p>` : ""}
+    </div>
+    ${isHttpUrl(pageUrl) ? `<p><a class="btn" href="${escapeHtml(withUtm(pageUrl, utm))}">Open the offer</a></p>` : ""}`;
   } else {
     body = `<p>This symbol does not have a page to show.</p>`;
   }
@@ -158,19 +157,29 @@ function redirect(to: string): Response {
 }
 
 function requestHost(request: Request): string {
-  const forwarded = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
-  const raw = forwarded || new URL(request.url).host;
-  return raw.toLowerCase().replace(/\.$/, "").replace(/:\d+$/, "");
+  return trustedRequestHost(new URL(request.url).host, request.headers, {
+    vercel: process.env.VERCEL === "1",
+    trustProxy: process.env.SLEET_TRUST_PROXY === "1",
+  });
 }
 
 export async function handleResolve(request: Request): Promise<Response> {
   const url = new URL(request.url);
   deferAfterResponse(runWebhookWorkerTick(), request);
   const gs1 = parseGs1Path(url.pathname);
-  const slug = gs1 ? "" : decodeURIComponent(url.pathname.split("/").filter(Boolean)[1] ?? "");
+  let file: "" | "vcf" | "ics" = "";
+  let slug = gs1 ? "" : decodeURIComponent(url.pathname.split("/").filter(Boolean)[1] ?? "");
+  if (!gs1 && slug.endsWith(".vcf")) {
+    file = "vcf";
+    slug = slug.slice(0, -4);
+  } else if (!gs1 && slug.endsWith(".ics")) {
+    file = "ics";
+    slug = slug.slice(0, -4);
+  }
   if (!gs1 && !slugOk(slug)) return page({ kicker: "Sleet", title: "Unknown symbol", body: "<p>This short link does not exist.</p>", status: 404 });
   const hostOwner = await verifiedDomainOwner(requestHost(request));
-  const code = gs1 ? await getCodeByGs1(gs1.gtin, gs1.lot, gs1.serial, hostOwner) : await getCodeBySlug(slug);
+  const loaded = gs1 ? await getCodeByGs1(gs1.gtin, gs1.lot, gs1.serial, hostOwner) : await getCodeBySlug(slug);
+  const code = loaded && !gs1 ? await applyDueSwitch(loaded) : loaded;
   if (!code) return page({ kicker: "Sleet", title: "Unknown symbol", body: "<p>This short link does not exist.</p>", status: 404 });
   if (hostOwner && hostOwner !== code.userId) return page({ kicker: "Sleet", title: "Unknown symbol", body: "<p>This short link does not exist.</p>", status: 404 });
 
@@ -188,7 +197,7 @@ export async function handleResolve(request: Request): Promise<Response> {
 
   const fp = await fingerprint(code.id, request);
   const region = coarseRegion(request);
-  const country = countryCode(region);
+  const place = scanPlace(request.headers);
   const meta = {
     codeId: code.id,
     userId: code.userId,
@@ -198,7 +207,9 @@ export async function handleResolve(request: Request): Promise<Response> {
     browser: ua.browser,
     referrer: request.headers.get("referer") ?? "",
     locale: localeOf(request.headers.get("accept-language")),
-    country,
+    country: place.country,
+    region: place.region,
+    city: place.city,
   };
 
   async function log(outcome: string, routeKey = "") {
@@ -212,7 +223,9 @@ export async function handleResolve(request: Request): Promise<Response> {
       device: ua.device,
       os: ua.os,
       browser: ua.browser,
-      country,
+      country: place.country,
+      region: place.region,
+      city: place.city,
       route_key: routeKey,
       is_unique: result.unique,
       scan_id: result.scanId,
@@ -242,37 +255,12 @@ export async function handleResolve(request: Request): Promise<Response> {
     });
   }
 
-  const gate = activeFence(
-    { lat: code.fenceLat, lng: code.fenceLng, radiusM: code.fenceRadiusM },
-    { lat: code.campaignFenceLat, lng: code.campaignFenceLng, radiusM: code.campaignFenceRadiusM },
-  );
-  let fenceOpen = !gate;
-
   if (request.method === "POST") {
     const form = await request.formData().catch(() => null);
-    if (form?.get("fence") === "1") {
-      if (code.hasPassword) {
-        const token = readCookie(request.headers.get("cookie"), `sleet_pass_${code.slug}`);
-        const expected = await gateToken(code.passwordHash, code.slug);
-        if (!token || !safeEqual(token, expected)) {
-          await log("challenge");
-          return passwordForm("");
-        }
-      }
-      if (form.get("denied") === "1") {
-        await log("outside");
-        return fenceMiss("Location was not shared, so the destination stays closed.");
-      }
-      const lat = Number(form.get("lat"));
-      const lng = Number(form.get("lng"));
-      if (!gate || !Number.isFinite(lat) || !Number.isFinite(lng) || !insideFence({ lat, lng }, gate.fence)) {
-        await log("outside");
-        return fenceMiss("This code does not open from here.");
-      }
-      fenceOpen = true;
-    } else {
+    if (form?.get("fence") !== "1") {
       const denied = await recentDeniedCount(code.id, fp);
-      if (denied >= 8) {
+      const deniedAll = await recentDeniedCountForCode(code.id);
+      if (denied >= 8 || deniedAll >= 30) {
         return passwordForm("Too many attempts. Wait fifteen minutes and try again.", 429);
       }
       const password = String(form?.get("password") ?? "");
@@ -292,7 +280,7 @@ export async function handleResolve(request: Request): Promise<Response> {
       const secure = url.protocol === "https:" ? "; Secure" : "";
       headers.append(
         "set-cookie",
-        `sleet_pass_${code.slug}=${encodeURIComponent(token)}; HttpOnly; Path=${gs1 ? url.pathname : `/r/${code.slug}`}; SameSite=Lax; Max-Age=86400${secure}`,
+        `sleet_pass_${code.slug}=${encodeURIComponent(token)}; HttpOnly; Path=/r/; SameSite=Lax; Max-Age=86400${secure}`,
       );
       return new Response(null, { status: 303, headers });
     }
@@ -311,7 +299,18 @@ export async function handleResolve(request: Request): Promise<Response> {
     return linkset(code, url.href.split("?")[0] ?? url.href);
   }
 
-  if (!fenceOpen) return fenceAsk();
+  if (file) return nativeFile(code, file);
+
+  if (code.kind === "place" || code.kind === "video" || code.kind === "social") {
+    const dest = withUtm(code.payload.url.trim(), utm);
+    if (!isHttpUrl(dest)) {
+      await log("invalid");
+      return page({ kicker: "Sleet", title: "No destination", body: "<p>This symbol does not have a valid link.</p>", status: 422 });
+    }
+    const logged = await log("redirect");
+    if (logged.capped) return await cappedPage(code, request);
+    return redirect(logged.scanId ? attachScanToken(dest, logged.scanId) : dest);
+  }
 
   if (code.kind === "link" || code.kind === "smart" || code.kind === "gs1") {
     const linkType = code.kind === "gs1" ? canonicalLinkType(url.searchParams.get("linkType") ?? "") || "gs1:pip" : "";
@@ -325,12 +324,49 @@ export async function handleResolve(request: Request): Promise<Response> {
       return page({ kicker: "Sleet", title: "No destination", body: "<p>This symbol does not have a valid link for this device.</p>", status: 422 });
     }
     const logged = await log("redirect", choice.key);
+    if (logged.capped) return await cappedPage(code, request);
     const location = logged.scanId ? attachScanToken(choice.dest, logged.scanId) : choice.dest;
     return redirect(location);
   }
 
-  await log("view");
+  const viewed = await log("view");
+  if (viewed.capped) return await cappedPage(code, request);
   return landing(code, true);
+}
+
+async function cappedPage(code: CodeRow & { userId: string }, request: Request): Promise<Response> {
+  const flipped = await markExpired(code.userId, code.id);
+  if (flipped) {
+    await emitEvent(code.userId, "code.expired", { code_id: code.id, slug: code.slug, name: code.name }, request);
+  }
+  return page({
+    kicker: "expired",
+    title: code.name,
+    body: `<p>${escapeHtml(code.expiredMessage || "This code is no longer active.")}</p>`,
+  });
+}
+
+function nativeFile(code: CodeRow, file: "vcf" | "ics"): Response {
+  const utm = { source: code.utmSource, medium: code.utmMedium, campaign: code.utmCampaign };
+  if (file === "vcf" && code.kind === "vcard") {
+    return new Response(nativeContent("vcard", code.payload, utm), {
+      headers: {
+        "content-type": "text/vcard; charset=utf-8",
+        "content-disposition": `attachment; filename="${code.slug}.vcf"`,
+        "cache-control": "no-store",
+      },
+    });
+  }
+  if (file === "ics" && code.kind === "event") {
+    return new Response(nativeContent("event", code.payload, utm), {
+      headers: {
+        "content-type": "text/calendar; charset=utf-8",
+        "content-disposition": `attachment; filename="${code.slug}.ics"`,
+        "cache-control": "no-store",
+      },
+    });
+  }
+  return page({ kicker: "Sleet", title: "Unknown symbol", body: "<p>This short link does not exist.</p>", status: 404 });
 }
 
 function coarseLang(request: Request): string {
@@ -346,54 +382,9 @@ function coarseRegion(request: Request): string {
 }
 
 function linkset(code: { routes: { linkType: string; url: string; lang: string; region: string }[] }, anchor: string): Response {
-  const entry: Record<string, unknown> = { anchor };
-  for (const rule of code.routes) {
-    const key = linkTypeVoc(rule.linkType || "gs1:pip");
-    const list = (entry[key] as { href: string; hreflang?: string[] }[] | undefined) ?? [];
-    const langtag = [rule.lang, rule.region].filter(Boolean).join("-");
-    list.push(langtag ? { href: rule.url, hreflang: [langtag] } : { href: rule.url });
-    entry[key] = list;
-  }
-  return new Response(JSON.stringify({ linkset: [entry] }), {
+  return new Response(JSON.stringify(linksetDocument(anchor, code.routes)), {
     status: 200,
     headers: { "content-type": "application/linkset+json; charset=utf-8", "cache-control": "no-store" },
-  });
-}
-
-function fenceAsk(error = ""): Response {
-  return page({
-    kicker: "Area",
-    title: "This code checks where you are",
-    body: `${error ? `<p class="err">${escapeHtml(error)}</p>` : "<p>The destination stays closed until this phone is inside the area. The location is checked and then discarded. It is not stored.</p>"}
-      <form id="fence" method="post">
-        <input type="hidden" name="fence" value="1" />
-        <input type="hidden" name="lat" />
-        <input type="hidden" name="lng" />
-        <input type="hidden" name="denied" value="" />
-        <p><button type="button" id="ask">Share location</button></p>
-      </form>
-      <script>
-        document.getElementById("ask").addEventListener("click", function () {
-          var form = document.getElementById("fence");
-          if (!navigator.geolocation) { form.denied.value = "1"; form.submit(); return; }
-          navigator.geolocation.getCurrentPosition(function (pos) {
-            form.lat.value = String(pos.coords.latitude);
-            form.lng.value = String(pos.coords.longitude);
-            form.submit();
-          }, function () {
-            form.denied.value = "1";
-            form.submit();
-          }, { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 });
-        });
-      </script>`,
-  });
-}
-
-function fenceMiss(message: string): Response {
-  return page({
-    kicker: "Area",
-    title: "Outside the area",
-    body: `<p>${escapeHtml(message)}</p>`,
   });
 }
 

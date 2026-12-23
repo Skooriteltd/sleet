@@ -56,7 +56,7 @@ function PlatformPage() {
       <section className="space-y-3">
         <h2 className="font-display text-2xl">People</h2>
         <div className="overflow-x-auto border border-line bg-surface">
-          <table className="w-full min-w-[40rem] text-left text-sm">
+          <table className="w-full text-left text-sm">
             <thead className="bg-paper-2 text-muted">
               <tr>
                 <th className="px-3 py-3 font-medium">Person</th>
@@ -70,7 +70,7 @@ function PlatformPage() {
                 <tr key={person.id} className="border-t border-line">
                   <td className="px-3 py-3">
                     <p className="font-medium">{person.name || person.email}</p>
-                    <p className="font-mono text-xs text-muted">{person.email}</p>
+                    <p className="font-mono text-xs break-all text-muted">{person.email}</p>
                   </td>
                   <td className="px-3 py-3">{person.codes}</td>
                   <td className="px-3 py-3">{person.scans}</td>

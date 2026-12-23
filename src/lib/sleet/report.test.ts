@@ -76,23 +76,29 @@ describe("country and csv", () => {
         language: "fr-FR",
         outcome: "redirect",
         closed: "add_to_cart",
+        unique: "yes",
+        city: "Lyon",
+        region: "ARA",
         country: "FR",
       },
       {
         time: "2026-03-15T12:01:00.000Z",
-        symbol: "=cmd",
+        symbol: "=cmd|a,b",
         device: "desktop",
         os: "macOS",
         browser: "Chrome",
         language: "en",
         outcome: "redirect",
         closed: "",
+        unique: "no",
+        city: "",
+        region: "",
         country: "DE",
       },
     ]);
-    assert.equal(csv.split("\n")[0], "time,symbol,device,os,browser,language,outcome,closed,country");
+    assert.equal(csv.split("\n")[0], "time,symbol,device,os,browser,language,outcome,closed,unique,city,region,country");
     assert.match(csv, /"Harbor, spring"/);
-    assert.match(csv, /'=cmd/);
+    assert.match(csv, /"'=cmd\|a,b"/);
     assert.equal(csv.includes("fingerprint"), false);
     assert.equal(csv.includes("http"), false);
   });

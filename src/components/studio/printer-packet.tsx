@@ -3,6 +3,7 @@ import { Button } from "@/components/ui";
 import type { Design } from "@/lib/sleet/model";
 import { storeZip } from "@/lib/sleet/print";
 import { renderQrSvg } from "@/lib/sleet/qr-svg";
+import { renderQrPdf } from "@/lib/sleet/qr-pdf";
 
 export function PrinterPacket({
   value,
@@ -51,10 +52,12 @@ export async function symbolFiles(input: {
 }): Promise<{ name: string; data: Uint8Array }[]> {
   const svg = (await renderQrSvg(input.value, input.design)).replace(/<\?xml[^>]*>/, "");
   const png = await svgToPng(sized(svg));
+  const pdf = renderQrPdf(svg);
   const text = new TextEncoder();
   return [
     { name: `${input.base}.svg`, data: text.encode(svg) },
     { name: `${input.base}.png`, data: png },
+    { name: `${input.base}.pdf`, data: pdf },
     { name: `${input.base}.txt`, data: text.encode(input.sheet) },
   ];
 }

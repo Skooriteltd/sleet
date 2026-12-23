@@ -1,5 +1,6 @@
 import { previewPathPrefix } from "../preview-path-prefix.ts";
-import { canonicalLinkType, gs1Path, normalizeGtin } from "./gs1.ts";
+import { calendarDocument, allowedHttps, httpsUrl, SOCIAL_HOSTS, YOUTUBE_HOSTS } from "./claims.ts";
+import { canonicalLinkType, gs1Path, normalizeGtin, qualifierOk } from "./gs1.ts";
 import { fenceIssue } from "./geo.ts";
 import type { MarketRule } from "./market.ts";
 import { checkPassword, hashPassword, passwordNeedsUpgrade } from "./secret.ts";
@@ -8,22 +9,30 @@ export { checkPassword, hashPassword, passwordNeedsUpgrade };
 
 export const KINDS = [
   "link",
+  "video",
+  "social",
+  "place",
   "smart",
-  "gs1",
+  "offer",
   "vcard",
+  "event",
   "wifi",
+  "text",
+  "phone",
   "sms",
   "email",
-  "phone",
-  "text",
-  "event",
+  "gs1",
 ] as const;
 
 export type Kind = (typeof KINDS)[number];
 
 export const KIND_LABEL: Record<Kind, string> = {
   link: "Link",
+  video: "YouTube",
+  social: "Social",
+  place: "Place",
   smart: "Smart link",
+  offer: "Offer",
   gs1: "GS1 Digital Link",
   vcard: "Contact",
   wifi: "Wi-Fi",
@@ -35,8 +44,12 @@ export const KIND_LABEL: Record<Kind, string> = {
 };
 
 export const KIND_DETAIL: Record<Kind, string> = {
-  link: "One web address. Track it when the print should outlive the destination.",
+  link: "A website or store. Track it when the print should outlive the page.",
+  video: "A YouTube video. The printed path stays. The video can change.",
+  social: "A Facebook or X profile. The printed path stays. The profile can change.",
+  place: "A maps link to a place of business. Tracked visits are recorded, then sent on.",
   smart: "Separate addresses for iPhone, Android, and desktop, plus a fallback.",
+  offer: "A coupon or voucher. The phone shows the code. The ink does not change when the code does.",
   gs1: "A GTIN on the pack. One symbol serves the product page, instructions, and a passport.",
   vcard: "A contact card: name, company, phone, email, and address.",
   wifi: "Network name, password, and security. The phone joins from the symbol.",
@@ -46,6 +59,13 @@ export const KIND_DETAIL: Record<Kind, string> = {
   text: "A block of text and nothing else.",
   event: "A calendar entry with a title, a place, a start, and an end.",
 };
+
+export const KIND_GROUPS = [
+  { id: "go", label: "Go somewhere", kinds: ["link", "video", "social", "place", "smart"] },
+  { id: "hand", label: "Hand something over", kinds: ["offer", "vcard", "event", "wifi", "text"] },
+  { id: "reach", label: "Reach someone", kinds: ["phone", "sms", "email"] },
+  { id: "pack", label: "On a pack", kinds: ["gs1"] },
+] as const satisfies readonly { id: string; label: string; kinds: readonly Kind[] }[];
 
 export const MEDIUMS = [
   { id: "poster", label: "Poster" },
@@ -70,7 +90,7 @@ export const SCOPES = [
   {
     id: "analytics:detail",
     label: "Scan detail",
-    detail: "Individual scan rows: time, device, country, outcome. Never an IP address.",
+    detail: "Individual scan rows: time, device, city, country, outcome. Never an IP address.",
   },
   { id: "webhooks:write", label: "Webhooks", detail: "Register endpoints that receive scan events." },
 ] as const;
@@ -126,6 +146,10 @@ export type CodePayload = {
   start: string;
   end: string;
   details: string;
+  placeName: string;
+  offerTitle: string;
+  offerCode: string;
+  offerNote: string;
 };
 
 export type Utm = { source: string; medium: string; campaign: string };
@@ -162,6 +186,8 @@ export type CodeInput = {
   fenceLat: number | null;
   fenceLng: number | null;
   fenceRadiusM: number | null;
+  nextUrl?: string;
+  switchAt?: string | null;
 };
 
 export type CodeRow = {
@@ -205,6 +231,8 @@ export type CodeRow = {
   gs1Lot: string;
   gs1Serial: string;
   routes: MarketRule[];
+  nextUrl: string;
+  switchAt: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -212,7 +240,7 @@ export type CodeRow = {
 export const API_CATALOG = [
   { method: "GET", path: "/api/v1", scope: "public", summary: "API index and capability list." },
   { method: "GET", path: "/api/v1/me", scope: "any key", summary: "Workspace and the scopes on this key." },
-  { method: "GET", path: "/api/v1/codes", scope: "codes:read", summary: "List symbols." },
+  { method: "GET", path: "/api/v1/codes", scope: "codes:read", summary: "List symbols. Optional segment=live|watch|archived. counts cover the search, not one page." },
   { method: "POST", path: "/api/v1/codes", scope: "codes:write", summary: "Create a symbol." },
   { method: "POST", path: "/api/v1/codes/bulk", scope: "codes:write", summary: "Create up to 25 tracked links." },
   { method: "GET", path: "/api/v1/codes/:id", scope: "codes:read", summary: "Fetch one symbol." },
@@ -220,9 +248,10 @@ export const API_CATALOG = [
   { method: "DELETE", path: "/api/v1/codes/:id", scope: "codes:write", summary: "Permanently delete a symbol and its scans." },
   { method: "GET", path: "/api/v1/codes/:id/image.svg", scope: "codes:read", summary: "SVG. Tracked symbols return 409 until the host is verified." },
   { method: "GET", path: "/api/v1/codes/:id/image.png", scope: "codes:read", summary: "PNG. Tracked symbols return 409 until the host is verified." },
+  { method: "GET", path: "/api/v1/codes/:id/image.pdf", scope: "codes:read", summary: "One-page vector PDF. Tracked symbols return 409 until the host is verified." },
   { method: "GET", path: "/api/v1/codes/:id/analytics", scope: "analytics:read", summary: "Windowed scans, uniques, series, devices, countries, routes, and closed outcomes for one symbol." },
   { method: "GET", path: "/api/v1/codes/:id/scans", scope: "analytics:detail", summary: "Individual scan rows." },
-  { method: "GET", path: "/api/v1/analytics", scope: "analytics:read", summary: "Workspace overview." },
+  { method: "GET", path: "/api/v1/analytics", scope: "analytics:read", summary: "Workspace totals, series, devices, and countries for the requested window. scans_7d stays a fixed week." },
   { method: "GET", path: "/api/v1/campaigns", scope: "codes:read", summary: "List campaigns and their totals." },
   { method: "POST", path: "/api/v1/campaigns", scope: "codes:write", summary: "Create a campaign." },
   { method: "GET", path: "/api/v1/campaigns/:id", scope: "codes:read", summary: "One campaign, its totals, and its symbols." },
@@ -233,7 +262,10 @@ export const API_CATALOG = [
   { method: "POST", path: "/api/v1/touchpoints", scope: "codes:write", summary: "Create a touchpoint." },
   { method: "POST", path: "/api/v1/touchpoints/:id/drops", scope: "codes:write", summary: "Log a physical drop." },
   { method: "POST", path: "/api/v1/scans/:id/outcome", scope: "scan token or analytics:detail", summary: "Close a scan as review, signup, or add_to_cart." },
-  { method: "POST", path: "/api/v1/webhooks", scope: "webhooks:write", summary: "Create a webhook." },
+  { method: "POST", path: "/api/v1/webhooks", scope: "webhooks:write", summary: "Create a webhook. Events are scan.recorded, scan.converted, and code.expired. The secret is returned once." },
+  { method: "GET", path: "/api/v1/webhooks", scope: "webhooks:write", summary: "List endpoints. The signing secret is truncated." },
+  { method: "POST", path: "/api/v1/webhooks/:id/test", scope: "webhooks:write", summary: "Send one webhook.test delivery." },
+  { method: "DELETE", path: "/api/v1/webhooks/:id", scope: "webhooks:write", summary: "Remove an endpoint." },
 ] as const;
 
 export function emptyPayload(): CodePayload {
@@ -259,6 +291,10 @@ export function emptyPayload(): CodePayload {
     start: "",
     end: "",
     details: "",
+    placeName: "",
+    offerTitle: "",
+    offerCode: "",
+    offerNote: "",
   };
 }
 
@@ -268,7 +304,7 @@ export function defaultDesign(): Design {
     bg: "#f3f4ef",
     eye: "#121714",
     ecc: "M",
-    margin: 2,
+    margin: 4,
     frame: "banner",
     label: "SCAN",
     modules: "square",
@@ -278,27 +314,44 @@ export function defaultDesign(): Design {
   };
 }
 
+export function mustTrack(kind: Kind): boolean {
+  return kind === "smart" || kind === "gs1" || kind === "video" || kind === "social";
+}
+
 export function defaultTracked(kind: Kind): boolean {
-  return kind === "link" || kind === "smart" || kind === "gs1";
+  return mustTrack(kind) || kind === "link" || kind === "place" || kind === "offer";
 }
 
 const ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
 
+export function unbiasedIndex(byte: number, alphabetLength: number): number | null {
+  if (!Number.isInteger(alphabetLength) || alphabetLength < 2 || alphabetLength > 256) return null;
+  if (!Number.isInteger(byte) || byte < 0 || byte > 255) return null;
+  const limit = 256 - (256 % alphabetLength);
+  if (byte >= limit) return null;
+  return byte % alphabetLength;
+}
+
+export function randomFrom(alphabet: string, length: number): string {
+  let out = "";
+  while (out.length < length) {
+    const bytes = crypto.getRandomValues(new Uint8Array(length));
+    for (const byte of bytes) {
+      const index = unbiasedIndex(byte, alphabet.length);
+      if (index == null) continue;
+      out += alphabet[index];
+      if (out.length === length) break;
+    }
+  }
+  return out;
+}
+
 export function randomSlug(len = 7): string {
-  const bytes = new Uint8Array(len);
-  crypto.getRandomValues(bytes);
-  let s = "";
-  for (const b of bytes) s += ALPHABET[b % ALPHABET.length];
-  return s;
+  return randomFrom(ALPHABET, len);
 }
 
 export function newId(prefix: string): string {
-  const bytes = new Uint8Array(10);
-  crypto.getRandomValues(bytes);
-  const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
-  let s = "";
-  for (const b of bytes) s += alphabet[b % alphabet.length];
-  return `${prefix}_${s}`;
+  return `${prefix}_${randomFrom("abcdefghijklmnopqrstuvwxyz0123456789", 10)}`;
 }
 
 export async function sha256(text: string): Promise<string> {
@@ -330,17 +383,26 @@ export function slugOk(value: string): boolean {
   return /^[a-z0-9][a-z0-9-]{1,40}$/.test(value);
 }
 
-function lum(hex: string): number {
+function channel(c: number): number {
+  const s = c / 255;
+  return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+}
+
+function relativeLuminance(hex: string): number {
   const n = Number.parseInt(hex.slice(1), 16);
-  const r = (n >> 16) & 255;
-  const g = (n >> 8) & 255;
-  const b = n & 255;
+  const r = channel((n >> 16) & 255);
+  const g = channel((n >> 8) & 255);
+  const b = channel(n & 255);
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
+/** Modules must be darker than the ground, at a 4.5:1 contrast ratio. */
 export function colorsContrast(fg: string, bg: string): boolean {
   if (!/^#[0-9a-fA-F]{6}$/.test(fg) || !/^#[0-9a-fA-F]{6}$/.test(bg)) return false;
-  return Math.abs(lum(fg) - lum(bg)) >= 80;
+  const dark = relativeLuminance(fg);
+  const light = relativeLuminance(bg);
+  if (dark >= light) return false;
+  return (light + 0.05) / (dark + 0.05) >= 4.5;
 }
 
 const LOGO = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/;
@@ -349,13 +411,9 @@ export function sanitizeDesign(input: Partial<Design> | null | undefined): Desig
   const base = defaultDesign();
   const fg = typeof input?.fg === "string" && /^#[0-9a-fA-F]{6}$/.test(input.fg) ? input.fg : base.fg;
   const bg = typeof input?.bg === "string" && /^#[0-9a-fA-F]{6}$/.test(input.bg) ? input.bg : base.bg;
-  const pairOk = colorsContrast(fg, bg);
-  const safeFg = pairOk ? fg : base.fg;
-  const safeBg = pairOk ? bg : base.bg;
-  const eyeRaw = typeof input?.eye === "string" && /^#[0-9a-fA-F]{6}$/.test(input.eye) ? input.eye : safeFg;
-  const eye = colorsContrast(eyeRaw, safeBg) ? eyeRaw : safeFg;
+  const eye = typeof input?.eye === "string" && /^#[0-9a-fA-F]{6}$/.test(input.eye) ? input.eye : fg;
   const ecc = input?.ecc === "L" || input?.ecc === "M" || input?.ecc === "Q" || input?.ecc === "H" ? input.ecc : "M";
-  const margin = typeof input?.margin === "number" && input.margin >= 0 && input.margin <= 4 ? Math.round(input.margin) : 2;
+  const margin = typeof input?.margin === "number" && input.margin >= 0 && input.margin <= 4 ? Math.round(input.margin) : 4;
   const legacy = input?.frame as string | undefined;
   const frame: FrameStyle = legacy === "none" ? "none" : legacy === "plate" ? "plate" : "banner";
   const label = typeof input?.label === "string" ? input.label.replace(/\s+/g, " ").trim().slice(0, 24) : "SCAN";
@@ -365,8 +423,8 @@ export function sanitizeDesign(input: Partial<Design> | null | undefined): Desig
   const logo = typeof input?.logo === "string" && input.logo.length <= 120_000 && LOGO.test(input.logo) ? input.logo : "";
   const logoShape: LogoShape = input?.logoShape === "circle" ? "circle" : "square";
   return {
-    fg: safeFg,
-    bg: safeBg,
+    fg,
+    bg,
     eye,
     ecc: logo ? "H" : ecc,
     margin,
@@ -406,6 +464,10 @@ export function normalizePayload(raw: unknown): CodePayload {
     start: String(str("start")),
     end: String(str("end")),
     details: String(str("details")),
+    placeName: String(str("placeName")),
+    offerTitle: String(str("offerTitle")),
+    offerCode: String(str("offerCode")),
+    offerNote: String(str("offerNote")),
   };
 }
 
@@ -422,19 +484,15 @@ function wifiEsc(value: string): string {
   return value.replace(/([\\;,:"])/g, "\\$1");
 }
 
-function icsStamp(value: string): string {
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "";
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}T${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}Z`;
-}
-
 function fold(value: string): string {
   return value.replace(/[\r\n]+/g, " ").trim();
 }
 
 export function nativeContent(kind: Kind, payload: CodePayload, utm: Utm): string {
-  if (kind === "link" || kind === "smart") return withUtm(payload.url.trim(), utm);
+  if (kind === "link" || kind === "smart" || kind === "place" || kind === "video" || kind === "social") {
+    return withUtm(payload.url.trim(), utm);
+  }
+  if (kind === "offer") return payload.url.trim() && httpsUrl(payload.url.trim()) ? withUtm(payload.url.trim(), utm) : payload.offerCode;
   if (kind === "phone") return `tel:${payload.phone.trim()}`;
   if (kind === "sms") {
     const body = payload.message ? `?body=${encodeURIComponent(payload.message)}` : "";
@@ -468,30 +526,25 @@ export function nativeContent(kind: Kind, payload: CodePayload, utm: Utm): strin
       "END:VCARD",
     ]
       .filter(Boolean)
-      .join("\n");
+      .join("\r\n");
   }
-  const start = icsStamp(payload.start);
-  const end = icsStamp(payload.end);
-  return [
-    "BEGIN:VCALENDAR",
-    "VERSION:2.0",
-    "PRODID:-//Sleet//EN",
-    "BEGIN:VEVENT",
-    `SUMMARY:${fold(payload.eventTitle)}`,
-    payload.location ? `LOCATION:${fold(payload.location)}` : "",
-    payload.details ? `DESCRIPTION:${fold(payload.details)}` : "",
-    start ? `DTSTART:${start}` : "",
-    end ? `DTEND:${end}` : "",
-    "END:VEVENT",
-    "END:VCALENDAR",
-  ]
-    .filter(Boolean)
-    .join("\n");
+  if (kind === "event") {
+    return calendarDocument({
+      title: payload.eventTitle,
+      location: payload.location,
+      details: payload.details,
+      start: payload.start,
+      end: payload.end,
+    });
+  }
+  return payload.text;
 }
 
 export function destinationLabel(kind: Kind, payload: CodePayload, gtin = ""): string {
   if (kind === "gs1") return gtin ? `01/${gtin}` : "GS1";
-  if (kind === "link" || kind === "smart") return payload.url.trim();
+  if (kind === "link" || kind === "smart" || kind === "video" || kind === "social") return payload.url.trim();
+  if (kind === "place") return payload.placeName.trim() || payload.url.trim() || "Place";
+  if (kind === "offer") return payload.offerCode.trim() || payload.offerTitle.trim() || "Offer";
   if (kind === "vcard") return fold(`${payload.firstName} ${payload.lastName}`) || payload.org || "Contact";
   if (kind === "wifi") return payload.ssid.trim() || "Wi-Fi";
   if (kind === "sms" || kind === "phone") return payload.phone.trim();
@@ -530,6 +583,9 @@ export function validateInput(input: CodeInput, mode: "create" | "update"): stri
   if (!isKind(input.kind)) return "Unknown symbol type.";
   if (input.kind === "smart" && !input.tracked) return "Smart links have to stay tracked — routing happens at scan time.";
   if (input.kind === "gs1" && !input.tracked) return "A GS1 Digital Link has to stay tracked — the pack cannot be reprinted for every page.";
+  if ((input.kind === "video" || input.kind === "social") && !input.tracked) {
+    return "This type stays tracked so the printed path can outlive the page.";
+  }
   if (input.slug && !slugOk(input.slug)) return "Slugs use lowercase letters, numbers, and hyphens.";
   if (input.kind === "link" || input.kind === "smart") {
     const hasDevice = Boolean(input.iosUrl || input.androidUrl || input.desktopUrl);
@@ -541,11 +597,26 @@ export function validateInput(input: CodeInput, mode: "create" | "update"): stri
       if (url && !isHttpUrl(url)) return "Device URLs must be http(s).";
     }
   }
+  if (input.kind === "video" && !allowedHttps(input.payload.url, YOUTUBE_HOSTS)) {
+    return "Use an https YouTube link.";
+  }
+  if (input.kind === "social" && !allowedHttps(input.payload.url, SOCIAL_HOSTS)) {
+    return "Use an https Facebook or X link.";
+  }
+  if (input.kind === "place") {
+    if (!input.payload.placeName.trim()) return "Name the place.";
+    if (!httpsUrl(input.payload.url)) return "The maps link has to be https.";
+  }
+  if (input.kind === "offer") {
+    if (!input.payload.offerTitle.trim()) return "Name the offer.";
+    if (!input.payload.offerCode.trim()) return "Add the coupon or voucher.";
+    if (input.payload.url.trim() && !httpsUrl(input.payload.url)) return "The offer page has to be https.";
+  }
   const routes = input.routes ?? [];
   if (input.kind === "gs1") {
     if (!normalizeGtin(input.gtin ?? "")) return "Enter a GTIN with a valid check digit.";
-    if (input.gs1Lot && !/^[A-Za-z0-9_-]{1,20}$/.test(input.gs1Lot)) return "A lot is 1–20 letters, numbers, hyphens, or underscores.";
-    if (input.gs1Serial && !/^[A-Za-z0-9_-]{1,20}$/.test(input.gs1Serial)) return "A serial is 1–20 letters, numbers, hyphens, or underscores.";
+    if (input.gs1Lot && !qualifierOk(input.gs1Lot)) return "A lot is 1–20 characters, without spaces or slashes.";
+    if (input.gs1Serial && !qualifierOk(input.gs1Serial)) return "A serial is 1–20 characters, without spaces or slashes.";
     const pip = routes.some((rule) => canonicalLinkType(rule.linkType) === "gs1:pip" && isHttpUrl(rule.url));
     if (!pip) return "Add a product page for this GTIN.";
   }
@@ -577,7 +648,38 @@ export function validateInput(input: CodeInput, mode: "create" | "update"): stri
     /* fine */
   }
   if (!input.tracked && input.passwordAction === "set") return "A password only works on a tracked short link.";
+  if (!colorsContrast(input.design.fg, input.design.bg) || !colorsContrast(input.design.eye, input.design.bg)) {
+    return "Foreground and background are too close to print.";
+  }
+  const next = switchIssue(input);
+  if (next) return next;
   return null;
+}
+
+const SWITCH_KINDS = new Set<string>(["link", "smart", "place", "video", "social"]);
+
+/** One future URL. Empty means no switch. */
+export function switchIssue(input: { kind: string; tracked: boolean; nextUrl?: string; switchAt?: string | null }): string | null {
+  const next = (input.nextUrl ?? "").trim();
+  const at = input.switchAt ?? null;
+  if (!next && !at) return null;
+  if (!input.tracked || !SWITCH_KINDS.has(input.kind)) return "Only a tracked link, place, video, or social symbol can switch later.";
+  if (input.kind === "video" && !allowedHttps(next, YOUTUBE_HOSTS)) return "The next video has to be a YouTube link.";
+  if (input.kind === "social" && !allowedHttps(next, SOCIAL_HOSTS)) return "The next page has to be Facebook or X.";
+  if (input.kind === "place" && !httpsUrl(next)) return "The next maps link has to be https.";
+  if (!isHttpUrl(next)) return "The next destination has to be an http(s) link.";
+  if (!at || Number.isNaN(new Date(at).getTime())) return "The switch needs a time.";
+  return null;
+}
+
+/** A different URL is refused while one is still waiting. Clearing is allowed. */
+export function switchBlocked(
+  existing: { nextUrl: string; switchAt: string | null },
+  next: { nextUrl: string; switchAt: string | null },
+): string | null {
+  if (!existing.nextUrl || !next.nextUrl) return null;
+  if (next.nextUrl === existing.nextUrl && (next.switchAt ?? "") === (existing.switchAt ?? "")) return null;
+  return "A switch is already waiting. Clear it before setting another.";
 }
 
 export function effectiveStatus(row: {

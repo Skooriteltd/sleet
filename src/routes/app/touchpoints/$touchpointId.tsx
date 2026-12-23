@@ -86,7 +86,7 @@ function TouchpointPage() {
           <p className="text-sm text-muted">Distribution stays at zero until a drop is logged. Print quantity is what you ordered.</p>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[28rem] text-left text-sm">
+          <table className="w-full text-left text-sm">
             <thead className="text-muted">
               <tr>
                 <th className="px-4 py-3 font-medium">Placed</th>
@@ -137,7 +137,7 @@ function TouchpointPage() {
         <ul className="divide-y divide-line">
           {codes.length === 0 ? <li className="px-4 py-4 text-sm text-muted">None yet. Assign one from the symbol editor.</li> : null}
           {codes.map((code) => {
-            const mark = printMark({ tracked: code.tracked, domainStatus });
+            const mark = printMark({ tracked: code.tracked, domainStatus, margin: code.design.margin });
             return (
               <li key={code.id} className="flex items-center justify-between gap-3 px-4 py-3">
                 <div className="min-w-0">
@@ -145,7 +145,7 @@ function TouchpointPage() {
                   {mark.ready ? null : <p className="text-xs text-copper">{mark.reason}</p>}
                 </div>
                 <div className="flex shrink-0 items-center gap-3">
-                  {printPill(code.tracked, domainStatus)}
+                  {printPill(code.tracked, domainStatus, code.design.margin)}
                   <span className="font-mono text-sm tabular-nums text-muted">{code.uniqueCount} unique · {code.scanCount} scans</span>
                 </div>
               </li>

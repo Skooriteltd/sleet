@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Design } from "@/lib/sleet/model";
 import { renderQrSvg } from "@/lib/sleet/qr-svg";
+import { renderQrPdf } from "@/lib/sleet/qr-pdf";
 import { Button } from "@/components/ui";
 
 export function QrSheet({
@@ -15,15 +16,32 @@ export function QrSheet({
   downloads?: boolean;
 }) {
   const [svg, setSvg] = useState("");
+  const signature = [
+    value,
+    design.fg,
+    design.bg,
+    design.eye,
+    design.ecc,
+    design.margin,
+    design.frame,
+    design.label,
+    design.modules,
+    design.eyes,
+    design.logoShape,
+    design.logo,
+  ].join("\u0000");
   useEffect(() => {
     let live = true;
-    void renderQrSvg(value || "sleet", design).then((next) => {
-      if (live) setSvg(next.replace(/<\?xml[^>]*>/, ""));
-    });
+    const handle = window.setTimeout(() => {
+      void renderQrSvg(value || "sleet", design).then((next) => {
+        if (live) setSvg(next.replace(/<\?xml[^>]*>/, ""));
+      });
+    }, 40);
     return () => {
       live = false;
+      window.clearTimeout(handle);
     };
-  }, [value, design]);
+  }, [signature]);
 
   return (
     <div className="border border-line bg-surface">
@@ -49,6 +67,9 @@ export function QrSheet({
         <Button tone="ghost" className="flex-1" disabled={!downloads || !svg} onClick={() => void downloadPng(svg, filename)}>
           PNG
         </Button>
+        <Button tone="ghost" className="flex-1" disabled={!downloads || !svg} onClick={() => downloadPdf(svg, filename)}>
+          PDF
+        </Button>
       </div>
     </div>
   );
@@ -59,6 +80,18 @@ function downloadText(name: string, body: string, type: string) {
   const a = document.createElement("a");
   a.href = url;
   a.download = name;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function downloadPdf(svg: string, filename: string) {
+  const bytes = renderQrPdf(svg);
+  const copy = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(copy).set(bytes);
+  const url = URL.createObjectURL(new Blob([copy], { type: "application/pdf" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${filename}.pdf`;
   a.click();
   URL.revokeObjectURL(url);
 }

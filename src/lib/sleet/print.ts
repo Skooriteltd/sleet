@@ -7,19 +7,13 @@ export type PrintMark = {
   reason: string;
 };
 
-export function printMark(input: { tracked: boolean; domainStatus: string }): PrintMark {
+export function printMark(input: { tracked: boolean; domainStatus: string; margin?: number }): PrintMark {
   if (!input.tracked) {
     return {
       ready: false,
       title: "Not for print",
       reason: "This symbol is static. The content is in the ink and cannot be changed later.",
     };
-  }
-  if (input.domainStatus === "verified") {
-    return { ready: true, title: "Print ready", reason: "The file encodes your hostname." };
-  }
-  if (input.domainStatus === "platform") {
-    return { ready: true, title: "Print ready", reason: "The file encodes a Sleet hostname." };
   }
   if (input.domainStatus === "pending") {
     return {
@@ -28,11 +22,24 @@ export function printMark(input: { tracked: boolean; domainStatus: string }): Pr
       reason: "The host is pending. Finish the check before this file goes to press.",
     };
   }
-  return {
-    ready: false,
-    title: "Not for print",
-    reason: "No print host yet. Claim one under Developers.",
-  };
+  if (input.domainStatus !== "verified" && input.domainStatus !== "platform") {
+    return {
+      ready: false,
+      title: "Not for print",
+      reason: "No print host yet. Claim one under Developers.",
+    };
+  }
+  if ((input.margin ?? 4) < 4) {
+    return {
+      ready: false,
+      title: "Not for print",
+      reason: "The quiet zone is under 4 modules.",
+    };
+  }
+  if (input.domainStatus === "verified") {
+    return { ready: true, title: "Print ready", reason: "The file encodes your hostname." };
+  }
+  return { ready: true, title: "Print ready", reason: "The file encodes a Sleet hostname." };
 }
 
 export function printSheet(input: {
@@ -112,11 +119,14 @@ export function ruleLines(code: {
   return lines;
 }
 
-export function splitPrintRun<T extends { id: string; name: string; tracked: boolean }>(codes: T[], domainStatus: string) {
+export function splitPrintRun<T extends { id: string; name: string; tracked: boolean; design?: { margin: number } }>(
+  codes: T[],
+  domainStatus: string,
+) {
   const ready: (T & { mark: PrintMark })[] = [];
   const held: (T & { mark: PrintMark })[] = [];
   for (const code of codes) {
-    const mark = printMark({ tracked: code.tracked, domainStatus });
+    const mark = printMark({ tracked: code.tracked, domainStatus, margin: code.design?.margin });
     if (mark.ready) ready.push({ ...code, mark });
     else held.push({ ...code, mark });
   }
@@ -160,7 +170,7 @@ export function runManifest(input: {
 }
 
 /** Images are included only when the file may be inked: a verified host, or a static payload. */
-export function packetImages(input: { tracked: boolean; domainStatus: string }): boolean {
+export function packetImages(input: { tracked: boolean; domainStatus: string; margin?: number }): boolean {
   const mark = printMark(input);
   return mark.ready || !input.tracked;
 }
@@ -170,7 +180,7 @@ export function inkedUrl(host: string, code: { kind: Kind; slug: string; gtin?: 
 }
 
 /** A tracked file is served only when it can encode a verified host. A static file is the payload itself. */
-export function pressDownload(input: { tracked: boolean; domainStatus: string; host: string }):
+export function pressDownload(input: { tracked: boolean; domainStatus: string; host: string; margin?: number }):
   | { serve: false; reason: string }
   | { serve: true; header: "ready" | "static"; reason: string } {
   const status = !input.host
@@ -178,7 +188,7 @@ export function pressDownload(input: { tracked: boolean; domainStatus: string; h
     : input.domainStatus === "verified" || input.domainStatus === "platform"
       ? input.domainStatus
       : "platform";
-  const mark = printMark({ tracked: input.tracked, domainStatus: status });
+  const mark = printMark({ tracked: input.tracked, domainStatus: status, margin: input.margin });
   if (input.tracked && !mark.ready) return { serve: false, reason: mark.reason };
   return { serve: true, header: mark.ready ? "ready" : "static", reason: mark.reason };
 }

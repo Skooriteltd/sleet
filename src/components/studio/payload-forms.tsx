@@ -3,6 +3,49 @@ import { GS1_LINK_TYPES } from "@/lib/sleet/gs1";
 import type { MarketRule } from "@/lib/sleet/market";
 import type { CodePayload } from "@/lib/sleet/model";
 
+export function VideoFields({ payload, onChange }: { payload: CodePayload; onChange: (partial: Partial<CodePayload>) => void }) {
+  return (
+    <Field label="YouTube URL" hint="https://youtube.com, m.youtube.com, youtu.be, or youtube-nocookie.com. The printed path stays.">
+      <Input value={payload.url} onChange={(e) => onChange({ url: e.target.value })} placeholder="https://www.youtube.com/watch?v=" />
+    </Field>
+  );
+}
+
+export function SocialFields({ payload, onChange }: { payload: CodePayload; onChange: (partial: Partial<CodePayload>) => void }) {
+  return (
+    <Field label="Profile URL" hint="https Facebook or X. The printed path stays. The profile can change.">
+      <Input value={payload.url} onChange={(e) => onChange({ url: e.target.value })} placeholder="https://x.com/" />
+    </Field>
+  );
+}
+
+export function PlaceFields({ payload, onChange }: { payload: CodePayload; onChange: (partial: Partial<CodePayload>) => void }) {
+  return (
+    <div className="grid gap-4">
+      <Field label="Place name"><Input value={payload.placeName} onChange={(e) => onChange({ placeName: e.target.value })} placeholder="Harbor shop" /></Field>
+      <Field label="Address"><Input value={payload.address} onChange={(e) => onChange({ address: e.target.value })} placeholder="12 Market Street" /></Field>
+      <Field label="Maps link" hint="https only. A tracked scan is recorded, then the phone opens this link.">
+        <Input value={payload.url} onChange={(e) => onChange({ url: e.target.value })} placeholder="https://maps.google.com/" />
+      </Field>
+    </div>
+  );
+}
+
+export function OfferFields({ payload, onChange }: { payload: CodePayload; onChange: (partial: Partial<CodePayload>) => void }) {
+  return (
+    <div className="grid gap-4">
+      <Field label="Title"><Input value={payload.offerTitle} onChange={(e) => onChange({ offerTitle: e.target.value })} placeholder="Spring 10%" /></Field>
+      <Field label="Coupon or voucher" hint="Shown on the phone. Editing this does not change a tracked symbol.">
+        <Input value={payload.offerCode} onChange={(e) => onChange({ offerCode: e.target.value })} placeholder="SPRING10" className="font-mono" />
+      </Field>
+      <Field label="Page, optional" hint="https only.">
+        <Input value={payload.url} onChange={(e) => onChange({ url: e.target.value })} placeholder="https://" />
+      </Field>
+      <Field label="Note, optional"><Textarea value={payload.offerNote} onChange={(e) => onChange({ offerNote: e.target.value })} /></Field>
+    </div>
+  );
+}
+
 export function LinkFields({
   payload,
   onChange,
@@ -157,7 +200,7 @@ export function Gs1Fields({
         <Input value={gtin} inputMode="numeric" onChange={(e) => onIdentity({ gtin: e.target.value })} placeholder="09501101530003" />
       </Field>
       <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Lot, optional" hint="Application identifier 10. Leave blank for every lot.">
+        <Field label="Lot, optional" hint="Application identifier 10. 1–20 characters. No spaces or slashes.">
           <Input value={lot} onChange={(e) => onIdentity({ gs1Lot: e.target.value })} placeholder="LOT-2026" />
         </Field>
         <Field label="Serial, optional" hint="Application identifier 21. Leave blank for the whole lot.">

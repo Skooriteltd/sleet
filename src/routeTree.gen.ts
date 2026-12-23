@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AppRouteRouteImport } from './routes/app/route'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as MakeRouteImport } from './routes/make'
+import { Route as ScanRouteImport } from './routes/scan'
 import { Route as R01SplatRouteImport } from './routes/01/$'
 import { Route as AppIndexRouteImport } from './routes/app/index'
 import { Route as AppDevelopersRouteImport } from './routes/app/developers'
@@ -51,6 +52,11 @@ const LoginRoute = LoginRouteImport.update({
 const MakeRoute = MakeRouteImport.update({
   id: '/make',
   path: '/make',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ScanRoute = ScanRouteImport.update({
+  id: '/scan',
+  path: '/scan',
   getParentRoute: () => rootRouteImport,
 } as any)
 const R01SplatRoute = R01SplatRouteImport.update({
@@ -155,6 +161,7 @@ export interface FileRoutesByFullPath {
   '/app': typeof AppRouteRouteWithChildren
   '/login': typeof LoginRoute
   '/make': typeof MakeRoute
+  '/scan': typeof ScanRoute
   '/01/$': typeof R01SplatRoute
   '/app/developers': typeof AppDevelopersRoute
   '/app/platform': typeof AppPlatformRoute
@@ -179,6 +186,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
   '/make': typeof MakeRoute
+  '/scan': typeof ScanRoute
   '/01/$': typeof R01SplatRoute
   '/app/developers': typeof AppDevelopersRoute
   '/app/platform': typeof AppPlatformRoute
@@ -205,6 +213,7 @@ export interface FileRoutesById {
   '/app': typeof AppRouteRouteWithChildren
   '/login': typeof LoginRoute
   '/make': typeof MakeRoute
+  '/scan': typeof ScanRoute
   '/01/$': typeof R01SplatRoute
   '/app/developers': typeof AppDevelopersRoute
   '/app/platform': typeof AppPlatformRoute
@@ -232,6 +241,7 @@ export interface FileRouteTypes {
     | '/app'
     | '/login'
     | '/make'
+    | '/scan'
     | '/01/$'
     | '/app/developers'
     | '/app/platform'
@@ -256,6 +266,7 @@ export interface FileRouteTypes {
     | '/'
     | '/login'
     | '/make'
+    | '/scan'
     | '/01/$'
     | '/app/developers'
     | '/app/platform'
@@ -281,6 +292,7 @@ export interface FileRouteTypes {
     | '/app'
     | '/login'
     | '/make'
+    | '/scan'
     | '/01/$'
     | '/app/developers'
     | '/app/platform'
@@ -307,6 +319,7 @@ export interface RootRouteChildren {
   AppRouteRoute: typeof AppRouteRouteWithChildren
   LoginRoute: typeof LoginRoute
   MakeRoute: typeof MakeRoute
+  ScanRoute: typeof ScanRoute
   R01SplatRoute: typeof R01SplatRoute
   RSlugRoute: typeof RSlugRoute
   ShareTokenRoute: typeof ShareTokenRoute
@@ -345,6 +358,13 @@ declare module '@tanstack/react-router' {
       path: '/make'
       fullPath: '/make'
       preLoaderRoute: typeof MakeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/scan': {
+      id: '/scan'
+      path: '/scan'
+      fullPath: '/scan'
+      preLoaderRoute: typeof ScanRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/01/$': {
@@ -520,6 +540,7 @@ const rootRouteChildren: RootRouteChildren = {
   AppRouteRoute: AppRouteRouteWithChildren,
   LoginRoute: LoginRoute,
   MakeRoute: MakeRoute,
+  ScanRoute: ScanRoute,
   R01SplatRoute: R01SplatRoute,
   RSlugRoute: RSlugRoute,
   ShareTokenRoute: ShareTokenRoute,

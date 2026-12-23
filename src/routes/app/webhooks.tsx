@@ -11,6 +11,7 @@ export const Route = createFileRoute("/app/webhooks")({ component: WebhooksPage 
 const EVENTS = [
   { id: "scan.recorded", label: "scan.recorded", detail: "Every recorded visit, including expired and paused outcomes." },
   { id: "scan.converted", label: "scan.converted", detail: "Once, when a scan is closed as a review, signup, or add to cart." },
+  { id: "code.expired", label: "code.expired", detail: "Once, when a symbol's own cap or date closes it." },
 ];
 
 function WebhooksPage() {
@@ -48,7 +49,7 @@ function WebhooksPage() {
           <p className="font-mono text-xs tracking-widest text-signal">DELIVERY</p>
           <h1 className="mt-2 font-display text-4xl">Webhooks</h1>
           <p className="mt-2 max-w-2xl text-sm text-ink-soft">
-            Signed with <span className="font-mono">X-Sleet-Signature</span>. A failed delivery retries for about half an hour, then drops. Endpoints must be public https on port 443.
+            Each delivery sends <span className="font-mono">x-sleet-timestamp</span> and <span className="font-mono">x-sleet-signature</span> (sha256 of the timestamp, a dot, and the raw body). A failed endpoint is retried for about half an hour. An endpoint that already accepted that event is not sent it again. Public https on port 443 only.
           </p>
         </div>
         <Button tone={adding ? "ghost" : "ink"} onClick={() => setAdding((open) => !open)}>{adding ? "Close" : "Add endpoint"}</Button>
@@ -144,7 +145,7 @@ function WebhooksPage() {
           <h2 className="font-medium">Recent deliveries</h2>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[36rem] text-left text-sm">
+          <table className="w-full text-left text-sm">
             <thead className="text-muted">
               <tr>
                 <th className="px-4 py-3 font-medium">When</th>
@@ -161,7 +162,7 @@ function WebhooksPage() {
                 <tr key={row.id} className="border-t border-line">
                   <td className="px-4 py-3 font-mono text-xs text-muted">{ago(row.createdAt)}</td>
                   <td className="px-3 py-3 font-mono text-xs">{row.event}</td>
-                  <td className={row.ok ? "px-3 py-3 text-signal" : "px-3 py-3 text-danger"}>{row.ok ? "Delivered" : row.detail}</td>
+                  <td className={row.ok ? "px-3 py-3 text-signal" : "max-w-xs px-3 py-3 break-words text-danger"}>{row.ok ? "Delivered" : row.detail}</td>
                   <td className="px-4 py-3 tabular-nums text-muted">{row.statusCode ?? "—"}</td>
                 </tr>
               ))}

@@ -1,16 +1,20 @@
-import { getSql } from "@/lib/db";
+import { dbSource, getSql } from "@/lib/db";
+import { inviteIssue, grantRole, type GrantRole, type StudioRole } from "./access";
 import { asOpenCheck, asTxtCheck, challengeName, hostOk, hostVerdict, isHomepage, normalizeHost, txtMatches, type OpenCheck, type TxtCheck } from "./domain";
 import { studioOpened, txtRecords } from "./domain.server";
 import { PLATFORM_HOSTS } from "./hosts.ts";
 import { platformAccess } from "./platform.server";
 import { campaignIssue, inheritStatus, stateMessage, type CampaignInput, type CampaignStatus } from "./campaign";
-import { cleanRouteKey, countryCode, countryName, mergeRules, scanCsv, type CountryStat, type CsvScan } from "./report";
+import { cleanRouteKey, countryCode, countryName, fillHours, mergeRules, scanCsv, type CountryStat, type CsvScan } from "./report";
 import { configuredRouteKeys } from "./rules";
 import { daysWindow, eachDay, previousWindow, windowBounds, type ReportWindow } from "./window";
 import { clampLimit, decodeCursor, encodeCursor, likeQuery } from "./page";
 import { normalizeGtin } from "./gs1";
 import { sanitizeRules } from "./market";
 import { isScanKind } from "./scan-token";
+import { isProductionRuntime, productionChecks, referrerPath, retentionDays, signingSecret, STUDIO_LIMITS, studioLimitMessage } from "./runtime";
+import { openSecret, sealedSecret, sealSecret } from "./seal";
+import { claimSuccessSlot } from "./slot";
 import {
   checkPassword,
   destinationLabel,
@@ -21,10 +25,12 @@ import {
   newId,
   normalizePayload,
   parseScopes,
+  randomFrom,
   randomSlug,
   sanitizeDesign,
   sha256,
   slugOk,
+  switchBlocked,
   type CodeInput,
   type CodePayload,
   type CodeRow,
@@ -151,6 +157,8 @@ function mapCode(row: Row): CodeRow {
     gs1Lot: str(row.gs1_lot),
     gs1Serial: str(row.gs1_serial),
     routes: sanitizeRules(readJson(row.routes)),
+    nextUrl: str(row.next_url),
+    switchAt: iso(row.switch_at),
     createdAt: iso(row.created_at) ?? new Date().toISOString(),
     updatedAt: iso(row.updated_at) ?? new Date().toISOString(),
   };
@@ -179,12 +187,12 @@ async function ensureSettings(userId: string) {
   );
 }
 
-export async function getSettings(userId: string) {
-  await ensureSettings(userId);
+export async function getSettings(ownerId: string, actorId = ownerId) {
+  await ensureSettings(ownerId);
   const sql = await getSql();
   const rows = await sql.query<Row>(
     `select workspace_name, public_base, domain_host, domain_token, domain_status, domain_txt, domain_open, platform_host from studio_settings where user_id = $1`,
-    [userId],
+    [ownerId],
   );
   const status = str(rows[0]?.domain_status);
   return {
@@ -196,7 +204,7 @@ export async function getSettings(userId: string) {
     domainTxt: asTxtCheck(str(rows[0]?.domain_txt)),
     domainOpen: asOpenCheck(str(rows[0]?.domain_open)),
     appHost: deploymentHost(),
-    ...(await platformChoice(userId, str(rows[0]?.platform_host))),
+    ...(await platformChoice(actorId, str(rows[0]?.platform_host))),
   };
 }
 
@@ -412,29 +420,111 @@ function uniqueMessage(error: unknown): string | null {
   return "That slug is already in use.";
 }
 
+const OWN_STATUS_SQL = `case
+  when c.status in ('paused', 'archived', 'expired') then c.status
+  when c.active_from is not null and c.active_from > now() then 'scheduled'
+  when c.expires_at is not null and c.expires_at <= now() then 'expired'
+  when c.scan_limit is not null and c.success_count >= c.scan_limit then 'expired'
+  else 'active'
+end`;
+
+/** Same rules as effectiveStatus + inheritStatus, including a missing campaign row. */
+const EFFECTIVE_STATUS_SQL = `case
+  when (${OWN_STATUS_SQL}) in ('archived', 'expired') then (${OWN_STATUS_SQL})
+  when nullif(c.campaign_id, '') is not null and (g.status = 'paused' or (${OWN_STATUS_SQL}) = 'paused') then 'paused'
+  when nullif(c.campaign_id, '') is not null and g.starts_at is not null and g.starts_at > now() then 'scheduled'
+  when nullif(c.campaign_id, '') is not null and g.expires_at is not null and g.expires_at <= now() then 'expired'
+  else (${OWN_STATUS_SQL})
+end`;
+
+const CODE_SEARCH_SQL = `($Q = '' or c.name ilike $Q or c.slug ilike $Q or c.destination ilike $Q or c.tags ilike $Q)`;
+
+export type CodeSegment = "live" | "watch" | "archived" | "all";
+
+export type CodeCounts = { live: number; watch: number; archived: number; all: number };
+
+function codeSegment(value: string | null | undefined): CodeSegment {
+  return value === "live" || value === "watch" || value === "archived" ? value : "all";
+}
+
+const TAG_SQL = `($T = '' or exists (
+  select 1 from unnest(string_to_array(c.tags, ',')) as tag
+  where lower(trim(tag)) = lower($T)
+))`;
+
 export async function listCodes(
   userId: string,
-  page: { limit?: number; cursor?: string | null; q?: string } = {},
-): Promise<{ codes: CodeRow[]; nextCursor: string | null }> {
+  page: { limit?: number; cursor?: string | null; q?: string; segment?: string | null; kind?: string | null; tag?: string | null } = {},
+): Promise<{ codes: CodeRow[]; nextCursor: string | null; counts: CodeCounts }> {
   const sql = await getSql();
   const limit = clampLimit(page.limit, 40);
   const cursor = decodeCursor(page.cursor);
   const q = likeQuery(page.q ?? "");
-  const rows = await sql.query<Row>(
-    `${CODE_SELECT}
-     where c.user_id = $1
-       and ($2::timestamptz is null or (c.created_at, c.id) < ($2::timestamptz, $3))
-       and ($4 = '' or c.name ilike $4 or c.slug ilike $4 or c.destination ilike $4 or c.tags ilike $4)
-     order by c.created_at desc, c.id desc
-     limit $5`,
-    [userId, cursor?.time ?? null, cursor?.id ?? "", q, limit + 1],
-  );
+  const segment = codeSegment(page.segment);
+  const kind = page.kind && isKind(page.kind) ? page.kind : "";
+  const tag = (page.tag ?? "").trim().slice(0, 40);
+  const search = CODE_SEARCH_SQL.replaceAll("$Q", "$4");
+  const tagged = TAG_SQL.replaceAll("$T", "$8");
+  const [rows, counts] = await Promise.all([
+    sql.query<Row>(
+      `${CODE_SELECT}
+       where c.user_id = $1
+         and ($2::timestamptz is null or (c.created_at, c.id) < ($2::timestamptz, $3))
+         and ${search}
+         and ($7 = '' or c.kind = $7)
+         and ${tagged}
+         and (
+           $6 = 'all'
+           or ($6 = 'archived' and c.status = 'archived')
+           or ($6 = 'live' and (${EFFECTIVE_STATUS_SQL}) = 'active')
+           or ($6 = 'watch' and (${EFFECTIVE_STATUS_SQL}) in ('paused', 'expired', 'scheduled'))
+         )
+       order by c.created_at desc, c.id desc
+       limit $5`,
+      [userId, cursor?.time ?? null, cursor?.id ?? "", q, limit + 1, segment, kind, tag],
+    ),
+    sql.query<Row>(
+      `select
+         count(*)::int as all_count,
+         count(*) filter (where c.status = 'archived')::int as archived,
+         count(*) filter (where (${EFFECTIVE_STATUS_SQL}) = 'active')::int as live,
+         count(*) filter (where (${EFFECTIVE_STATUS_SQL}) in ('paused', 'expired', 'scheduled'))::int as watch
+       from qr_codes c
+       left join campaigns g on g.id = c.campaign_id and g.user_id = c.user_id
+       where c.user_id = $1
+         and ${CODE_SEARCH_SQL.replaceAll("$Q", "$2")}
+         and ($3 = '' or c.kind = $3)
+         and ${TAG_SQL.replaceAll("$T", "$4")}`,
+      [userId, q, kind, tag],
+    ),
+  ]);
   const pageRows = rows.slice(0, limit);
   const last = pageRows[pageRows.length - 1];
+  const tally = counts[0];
   return {
     codes: pageRows.map(mapCode),
     nextCursor: rows.length > limit && last ? encodeCursor(iso(last.created_at) ?? "", str(last.id)) : null,
+    counts: {
+      live: num(tally?.live),
+      watch: num(tally?.watch),
+      archived: num(tally?.archived),
+      all: num(tally?.all_count),
+    },
   };
+}
+
+export async function listTags(userId: string): Promise<{ tag: string; count: number }[]> {
+  const sql = await getSql();
+  const rows = await sql.query<Row>(
+    `select lower(trim(tag)) as tag, count(*)::int as n
+     from qr_codes c, unnest(string_to_array(c.tags, ',')) as tag
+     where c.user_id = $1 and trim(tag) <> ''
+     group by 1
+     order by n desc, tag
+     limit 40`,
+    [userId],
+  );
+  return rows.map((row) => ({ tag: str(row.tag), count: num(row.n) })).filter((row) => row.tag);
 }
 
 export async function getCode(userId: string, id: string): Promise<CodeRow | null> {
@@ -448,6 +538,30 @@ export async function getCodeBySlug(slug: string): Promise<(CodeRow & { password
   const rows = await sql.query<Row>(`${CODE_SELECT} where c.slug = $1`, [slug]);
   if (!rows[0]) return null;
   return { ...mapCode(rows[0]), passwordHash: str(rows[0].password_hash), userId: str(rows[0].user_id) };
+}
+
+const SWITCH_KINDS = new Set(["link", "smart", "place", "video", "social"]);
+
+/** When the switch time has passed, the next URL becomes current. The slug stays. */
+export async function applyDueSwitch<T extends CodeRow & { passwordHash: string; userId: string }>(code: T): Promise<T> {
+  if (!code.tracked || !code.nextUrl || !code.switchAt || !SWITCH_KINDS.has(code.kind)) return code;
+  if (new Date(code.switchAt).getTime() > Date.now()) return code;
+  const sql = await getSql();
+  const payload = { ...code.payload, url: code.nextUrl };
+  const rows = await sql.query<Row>(
+    `update qr_codes set
+       destination = $2,
+       payload = jsonb_set(payload, '{url}', to_jsonb($3::text), true),
+       next_url = '',
+       switch_at = null,
+       updated_at = now()
+     where id = $1 and user_id = $4 and next_url <> '' and switch_at is not null and switch_at <= now()
+     returning id`,
+    [code.id, destinationLabel(code.kind, payload, code.gtin), code.nextUrl, code.userId],
+  );
+  if (!rows.length) return code;
+  const fresh = await getCodeBySlug(code.slug);
+  return (fresh as T | null) ?? code;
 }
 
 export async function getCodeByGs1(gtin: string, lot: string, serial: string, userId?: string | null) {
@@ -475,6 +589,13 @@ function gs1Rank(row: Row, lot: string, serial: string): number {
   return (lot !== "" && str(row.gs1_lot) === lot ? 2 : 0) + (serial !== "" && str(row.gs1_serial) === serial ? 1 : 0);
 }
 
+function plannedSwitch(input: CodeInput, tracked: boolean, existing?: { nextUrl: string; switchAt: string | null }) {
+  if (input.nextUrl === undefined && existing) return { nextUrl: existing.nextUrl, switchAt: existing.switchAt };
+  const nextUrl = (input.nextUrl ?? "").trim();
+  if (!tracked || !nextUrl) return { nextUrl: "", switchAt: null as string | null };
+  return { nextUrl, switchAt: input.switchAt ?? null };
+}
+
 async function insertCode(userId: string, input: CodeInput, slug: string, passwordHash: string, campaignId: string | null) {
   const sql = await getSql();
   const id = newId("code");
@@ -482,17 +603,20 @@ async function insertCode(userId: string, input: CodeInput, slug: string, passwo
   const tracked = input.kind === "smart" || input.kind === "gs1" ? true : input.tracked;
   const gtin = input.kind === "gs1" ? normalizeGtin(input.gtin) : "";
   const rules = storedRoutes(input.kind, input.routes);
+  const next = plannedSwitch(input, tracked);
   await sql.query(
     `insert into qr_codes (
       id, user_id, touchpoint_id, name, slug, kind, tracked, status, destination,
       payload, design, ios_url, android_url, desktop_url, utm_source, utm_medium, utm_campaign,
       password_hash, expires_at, active_from, scan_limit, expired_message, tags,
-      gtin, gs1_lot, gs1_serial, routes, campaign_id, fence_lat, fence_lng, fence_radius_m
+      gtin, gs1_lot, gs1_serial, routes, campaign_id, fence_lat, fence_lng, fence_radius_m,
+      next_url, switch_at
     ) values (
       $1,$2,$3,$4,$5,$6,$7,'active',$8,
       $9::jsonb,$10::jsonb,$11,$12,$13,$14,$15,$16,
       $17,$18,$19,$20,$21,$22,
-      $23,$24,$25,$26::jsonb,$27,$28,$29,$30
+      $23,$24,$25,$26::jsonb,$27,$28,$29,$30,
+      $31,$32
     )`,
     [
       id,
@@ -530,6 +654,8 @@ async function insertCode(userId: string, input: CodeInput, slug: string, passwo
       tracked ? input.fenceLat : null,
       tracked ? input.fenceLng : null,
       tracked ? input.fenceRadiusM : null,
+      next.nextUrl,
+      next.switchAt,
     ],
   );
   return getCode(userId, id);
@@ -540,33 +666,43 @@ export async function createCodeForUser(userId: string, input: CodeInput): Promi
   if (problem) return { error: problem };
   const campaign = await resolveCampaign(userId, input.campaignId);
   if ("error" in campaign) return campaign;
+  const custom = input.slug.trim().toLowerCase();
+  if (custom && !slugOk(custom)) return { error: "Slugs use lowercase letters, numbers, and hyphens." };
+  const held = await takeSlot(userId, "symbols");
+  if (held) return { error: held };
+  const giveUp = async (error: string) => {
+    await releaseSlot(userId, "symbols");
+    return { error };
+  };
   let passwordHash = "";
   if (input.tracked && input.passwordAction === "set") passwordHash = await hashPassword(input.password.trim());
-  const custom = input.slug.trim().toLowerCase();
   if (custom) {
-    if (!slugOk(custom)) return { error: "Slugs use lowercase letters, numbers, and hyphens." };
     try {
       const code = await insertCode(userId, input, custom, passwordHash, campaign.id);
-      if (!code) return { error: "Could not save the symbol." };
+      if (!code) return giveUp("Could not save the symbol.");
       return { code };
     } catch (error) {
       const message = uniqueMessage(error);
-      if (message) return { error: message };
+      if (message) return giveUp(message);
+      await releaseSlot(userId, "symbols");
       throw error;
     }
   }
   for (let i = 0; i < 5; i += 1) {
     try {
       const code = await insertCode(userId, input, randomSlug(), passwordHash, campaign.id);
-      if (!code) return { error: "Could not save the symbol." };
+      if (!code) return giveUp("Could not save the symbol.");
       return { code };
     } catch (error) {
       const message = uniqueMessage(error);
-      if (!message) throw error;
-      if (message !== "That slug is already in use.") return { error: message };
+      if (!message) {
+        await releaseSlot(userId, "symbols");
+        throw error;
+      }
+      if (message !== "That slug is already in use.") return giveUp(message);
     }
   }
-  return { error: "Could not allocate a slug. Try again." };
+  return giveUp("Could not allocate a slug. Try again.");
 }
 
 export async function updateCodeForUser(
@@ -596,6 +732,9 @@ export async function updateCodeForUser(
   const rules = storedRoutes(input.kind, input.routes);
   const slug = input.slug.trim().toLowerCase() || existing.slug;
   if (!slugOk(slug)) return { error: "Slugs use lowercase letters, numbers, and hyphens." };
+  const next = plannedSwitch(input, tracked, existing);
+  const blocked = switchBlocked(existing, next);
+  if (blocked) return { error: blocked };
   try {
     await sql.query(
       `update qr_codes set
@@ -605,6 +744,7 @@ export async function updateCodeForUser(
         expires_at = $19, active_from = $20, scan_limit = $21, expired_message = $22, tags = $23,
         gtin = $24, gs1_lot = $25, gs1_serial = $26, routes = $27::jsonb, campaign_id = $28,
         fence_lat = $29, fence_lng = $30, fence_radius_m = $31,
+        next_url = $32, switch_at = $33,
         updated_at = now()
       where id = $1 and user_id = $2`,
       [
@@ -644,6 +784,8 @@ export async function updateCodeForUser(
         tracked ? input.fenceLat : null,
         tracked ? input.fenceLng : null,
         tracked ? input.fenceRadiusM : null,
+        next.nextUrl,
+        next.switchAt,
       ],
     );
   } catch (error) {
@@ -670,6 +812,11 @@ export async function setCodeStatus(userId: string, id: string, status: CodeStat
 export async function deleteCodeForUser(userId: string, id: string) {
   const sql = await getSql();
   const rows = await sql.query<Row>(`delete from qr_codes where id = $1 and user_id = $2 returning id`, [id, userId]);
+  if (rows.length > 0) {
+    await sql.query(`delete from scan_days where code_id = $1 and user_id = $2`, [id, userId]);
+    await sql.query(`delete from scan_seen where code_id = $1 and user_id = $2`, [id, userId]);
+    await releaseSlot(userId, "symbols");
+  }
   return rows.length > 0;
 }
 
@@ -684,6 +831,8 @@ export type ScanRow = {
   referrer: string;
   locale: string;
   country: string;
+  region: string;
+  city: string;
   routeKey: string;
 };
 
@@ -701,27 +850,10 @@ function mapScan(row: Row): ScanRow {
     referrer: str(row.referrer),
     locale: str(row.locale),
     country: str(row.country),
+    region: str(row.region),
+    city: str(row.city),
     routeKey: str(row.route_key),
   };
-}
-
-function fillDays(rows: Row[], days: number): DayPoint[] {
-  const map = new Map<string, DayPoint>();
-  for (const row of rows) {
-    const day = str(row.day).slice(0, 10);
-    map.set(day, { day, scans: num(row.scans), unique: num(row.uniques) });
-  }
-  const out: DayPoint[] = [];
-  const start = new Date();
-  start.setUTCHours(0, 0, 0, 0);
-  start.setUTCDate(start.getUTCDate() - (days - 1));
-  for (let i = 0; i < days; i += 1) {
-    const d = new Date(start);
-    d.setUTCDate(start.getUTCDate() + i);
-    const key = d.toISOString().slice(0, 10);
-    out.push(map.get(key) ?? { day: key, scans: 0, unique: 0 });
-  }
-  return out;
 }
 
 export async function listScans(
@@ -733,7 +865,7 @@ export async function listScans(
   const limit = clampLimit(page.limit, 40);
   const cursor = decodeCursor(page.cursor);
   const rows = await sql.query<Row>(
-    `select id, scanned_at, device, os, browser, is_unique, outcome, referrer, locale, country, route_key
+    `select id, scanned_at, device, os, browser, is_unique, outcome, referrer, locale, country, region, city, route_key
      from scans
      where user_id = $1 and code_id = $2
        and ($3::timestamptz is null or (scanned_at, id) < ($3::timestamptz, $4))
@@ -766,14 +898,32 @@ async function scanRollup(userId: string, span: ReportWindow, scope: { codeId: s
   const prev = windowBounds(previousWindow(span));
   const filter = `s.user_id = $1 and ($2 = '' or s.code_id = $2) and ($3 = '' or c.campaign_id = $3)`;
   const args = [userId, scope.codeId, scope.campaignId, start, end];
-  const [series, outcomes, closed, devices, rules, countries, previous] = await Promise.all([
+  const [series, distinct, outcomes, closed, devices, rules, countries, places, previous, hourRows] = await Promise.all([
     sql.query<Row>(
-      `select to_char(s.scanned_at at time zone 'utc', 'YYYY-MM-DD') as day,
-              count(*)::int as scans,
-              count(*) filter (where s.is_unique)::int as uniques
-       from scans s join qr_codes c on c.id = s.code_id
-       where ${filter} and s.scanned_at >= $4 and s.scanned_at < $5
+      `select to_char(d.day, 'YYYY-MM-DD') as day,
+              sum(d.scans)::int as scans,
+              coalesce(max(u.uniques), 0)::int as uniques
+       from scan_days d
+       join qr_codes c on c.id = d.code_id
+       left join (
+         select (s.scanned_at at time zone 'utc')::date as day,
+                count(distinct s.fingerprint) filter (where s.fingerprint <> '')::int as uniques
+         from scans s
+         join qr_codes c2 on c2.id = s.code_id
+         where s.user_id = $1 and ($2 = '' or s.code_id = $2) and ($3 = '' or c2.campaign_id = $3)
+           and s.scanned_at >= $4 and s.scanned_at < $5
+         group by 1
+       ) u on u.day = d.day
+       where d.user_id = $1 and ($2 = '' or d.code_id = $2) and ($3 = '' or c.campaign_id = $3)
+         and d.day >= $4::date and d.day < $5::date
        group by 1 order by 1`,
+      args,
+    ),
+    sql.query<Row>(
+      `select count(distinct s.fingerprint) filter (where s.fingerprint <> '')::int as uniques,
+              count(*) filter (where s.city = '')::int as unplaced
+       from scans s join qr_codes c on c.id = s.code_id
+       where ${filter} and s.scanned_at >= $4 and s.scanned_at < $5`,
       args,
     ),
     sql.query<Row>(
@@ -798,24 +948,42 @@ async function scanRollup(userId: string, span: ReportWindow, scope: { codeId: s
       args,
     ),
     sql.query<Row>(
-      `select s.route_key as key, count(*)::int as scans, count(*) filter (where s.is_unique)::int as uniques
+      `select s.route_key as key, count(*)::int as scans, count(distinct s.fingerprint) filter (where s.fingerprint <> '')::int as uniques
        from scans s join qr_codes c on c.id = s.code_id
        where ${filter} and s.outcome = 'redirect' and s.route_key <> '' and s.scanned_at >= $4 and s.scanned_at < $5
        group by s.route_key`,
       args,
     ),
     sql.query<Row>(
-      `select s.country, count(*)::int as scans, count(*) filter (where s.is_unique)::int as uniques
+      `select s.country, count(*)::int as scans, count(distinct s.fingerprint) filter (where s.fingerprint <> '')::int as uniques
        from scans s join qr_codes c on c.id = s.code_id
        where ${filter} and s.country <> '' and s.scanned_at >= $4 and s.scanned_at < $5
        group by s.country order by scans desc`,
       args,
     ),
     sql.query<Row>(
-      `select count(*)::int as scans
+      `select s.city, s.region, s.country, count(*)::int as scans
        from scans s join qr_codes c on c.id = s.code_id
-       where ${filter} and s.scanned_at >= $4 and s.scanned_at < $5`,
+       where ${filter} and s.scanned_at >= $4 and s.scanned_at < $5 and (s.city <> '' or s.country <> '')
+       group by s.city, s.region, s.country
+       order by scans desc
+       limit 12`,
+      args,
+    ),
+    sql.query<Row>(
+      `select coalesce(sum(d.scans), 0)::int as scans
+       from scan_days d
+       join qr_codes c on c.id = d.code_id
+       where d.user_id = $1 and ($2 = '' or d.code_id = $2) and ($3 = '' or c.campaign_id = $3)
+         and d.day >= $4::date and d.day < $5::date`,
       [userId, scope.codeId, scope.campaignId, prev.start, prev.end],
+    ),
+    sql.query<Row>(
+      `select extract(hour from s.scanned_at at time zone 'utc')::int as hour, count(*)::int as scans
+       from scans s join qr_codes c on c.id = s.code_id
+       where ${filter} and s.scanned_at >= $4 and s.scanned_at < $5
+       group by 1`,
+      args,
     ),
   ]);
   const days = seriesFor(series, span);
@@ -828,9 +996,18 @@ async function scanRollup(userId: string, span: ReportWindow, scope: { codeId: s
     devices: devices.map((row) => ({ device: str(row.device), count: num(row.count) })),
     rules: mergeRules(configured, rules.map((row) => ({ key: str(row.key), scans: num(row.scans), unique: num(row.uniques) }))),
     countries: countries.map((row) => ({ code: str(row.country), name: countryName(str(row.country)), scans: num(row.scans), unique: num(row.uniques) })),
+    places: places.map((row) => ({
+      city: str(row.city),
+      region: str(row.region),
+      country: str(row.country),
+      name: [str(row.city), countryName(str(row.country))].filter(Boolean).join(", ") || str(row.country),
+      scans: num(row.scans),
+    })),
+    unplaced: num(distinct[0]?.unplaced),
+    hours: fillHours(hourRows.map((row) => ({ hour: num(row.hour), scans: num(row.scans) }))),
     totals: {
       scans: days.reduce((sum, row) => sum + row.scans, 0),
-      unique: days.reduce((sum, row) => sum + row.unique, 0),
+      unique: num(distinct[0]?.uniques),
       previous: num(previous[0]?.scans),
       closed: closedRows.reduce((sum, row) => sum + row.count, 0),
     },
@@ -869,7 +1046,7 @@ export async function campaignStats(userId: string, campaignId: string, span: Re
       [...new Set(current.codes.flatMap((code) => configuredRouteKeys(code)))],
     ),
     sql.query<Row>(
-      `select c.id, count(s.id)::int as scans, count(s.id) filter (where s.is_unique)::int as uniques
+      `select c.id, count(s.id)::int as scans, count(distinct s.fingerprint) filter (where s.fingerprint <> '')::int as uniques
        from qr_codes c
        left join scans s on s.code_id = c.id and s.scanned_at >= $3 and s.scanned_at < $4
        where c.user_id = $1 and c.campaign_id = $2
@@ -891,9 +1068,28 @@ export async function campaignStats(userId: string, campaignId: string, span: Re
   return { ...rollup, name: current.campaign.name, status: current.campaign.status, members };
 }
 
+function rollMedia(rows: Row[]) {
+  const map = new Map<string, { medium: string; label: string; scans: number; unique: number; distributed: number }>();
+  for (const row of rows) {
+    const raw = str(row.medium) || "other";
+    const label = mediumLabel(raw);
+    const medium = label === "Other" ? "other" : raw;
+    const current = map.get(medium) ?? { medium, label, scans: 0, unique: 0, distributed: 0 };
+    current.scans += num(row.scans);
+    current.unique += num(row.uniques);
+    current.distributed += num(row.distributed);
+    map.set(medium, current);
+  }
+  return [...map.values()]
+    .map((row) => ({ ...row, yield: row.distributed > 0 ? row.unique / row.distributed : null }))
+    .sort((a, b) => b.scans - a.scans || a.label.localeCompare(b.label));
+}
+
 export async function overview(userId: string, span: ReportWindow = daysWindow(14)) {
   const sql = await getSql();
-  const [counts, series, top, devices, expiring, yieldRow, recent, attention, placements, quiet, closedRows] = await Promise.all([
+  const bounds = windowBounds(span);
+  const prev = windowBounds(previousWindow(span));
+  const [counts, series, top, devices, expiring, yieldRow, recent, attention, placements, quiet, closedRows, before, countryRows, windowUnique, placeRows, hourRows, mediumRows] = await Promise.all([
     sql.query<Row>(
       `select
          (select count(*)::int from qr_codes where user_id = $1 and status = 'active') as active_codes,
@@ -901,17 +1097,17 @@ export async function overview(userId: string, span: ReportWindow = daysWindow(1
          (select count(*)::int from qr_codes where user_id = $1 and status = 'paused') as paused_codes,
          (select count(*)::int from qr_codes where user_id = $1 and password_hash <> '') as gated_codes,
          (select count(*)::int from scans where user_id = $1 and scanned_at > now() - interval '7 days') as scans7,
-         (select count(*)::int from scans where user_id = $1 and is_unique and scanned_at > now() - interval '7 days') as unique7`,
+         (select count(distinct fingerprint)::int from scans where user_id = $1 and fingerprint <> '' and scanned_at > now() - interval '7 days') as unique7`,
       [userId],
     ),
     sql.query<Row>(
       `select to_char(scanned_at at time zone 'utc', 'YYYY-MM-DD') as day,
               count(*)::int as scans,
-              count(*) filter (where is_unique)::int as uniques
+              count(distinct fingerprint) filter (where fingerprint <> '')::int as uniques
        from scans
-       where user_id = $1 and scanned_at > now() - interval '14 days'
+       where user_id = $1 and scanned_at >= $2 and scanned_at < $3
        group by 1 order by 1`,
-      [userId],
+      [userId, bounds.start, bounds.end],
     ),
     sql.query<Row>(
       `select id, name, slug, kind, gtin, gs1_lot, gs1_serial, scan_count, unique_count from qr_codes
@@ -921,9 +1117,9 @@ export async function overview(userId: string, span: ReportWindow = daysWindow(1
     ),
     sql.query<Row>(
       `select device, count(*)::int as count from scans
-       where user_id = $1 and scanned_at > now() - interval '30 days'
+       where user_id = $1 and scanned_at >= $2 and scanned_at < $3
        group by device order by count desc`,
-      [userId],
+      [userId, bounds.start, bounds.end],
     ),
     sql.query<Row>(
       `select count(*)::int as count from qr_codes
@@ -954,13 +1150,18 @@ export async function overview(userId: string, span: ReportWindow = daysWindow(1
     ),
     sql.query<Row>(
       `select t.id, t.name, t.status, t.distributed_qty,
-         coalesce((select sum(unique_count)::int from qr_codes c where c.touchpoint_id = t.id and c.user_id = t.user_id), 0) as uniques
+         coalesce(u.uniques, 0) as uniques
        from touchpoints t
+       left join (
+         select touchpoint_id, sum(unique_count)::int as uniques
+         from qr_codes
+         where user_id = $1 and touchpoint_id is not null
+         group by touchpoint_id
+       ) u on u.touchpoint_id = t.id
        where t.user_id = $1
        order by
          case when t.distributed_qty > 0 then 0 else 1 end,
-         (coalesce((select sum(unique_count) from qr_codes c where c.touchpoint_id = t.id and c.user_id = t.user_id), 0)::float
-           / nullif(t.distributed_qty, 0)) desc nulls last
+         (coalesce(u.uniques, 0)::float / nullif(t.distributed_qty, 0)) desc nulls last
        limit 8`,
       [userId],
     ),
@@ -977,19 +1178,8 @@ export async function overview(userId: string, span: ReportWindow = daysWindow(1
     ),
     sql.query<Row>(
       `select kind, count(*)::int as n from scan_outcomes
-       where user_id = $1 and created_at > now() - interval '7 days'
+       where user_id = $1 and created_at >= $2 and created_at < $3
        group by kind`,
-      [userId],
-    ),
-  ]);
-  const distributed = num(yieldRow[0]?.distributed);
-  const uniques = num(yieldRow[0]?.uniques);
-  const bounds = windowBounds(span);
-  const prev = windowBounds(previousWindow(span));
-  const [inWindow, before, countryRows] = await Promise.all([
-    sql.query<Row>(
-      `select count(*)::int as scans, count(*) filter (where is_unique)::int as uniques
-       from scans where user_id = $1 and scanned_at >= $2 and scanned_at < $3`,
       [userId, bounds.start, bounds.end],
     ),
     sql.query<Row>(
@@ -997,12 +1187,48 @@ export async function overview(userId: string, span: ReportWindow = daysWindow(1
       [userId, prev.start, prev.end],
     ),
     sql.query<Row>(
-      `select country, count(*)::int as scans, count(*) filter (where is_unique)::int as uniques
+      `select country, count(*)::int as scans, count(distinct fingerprint) filter (where fingerprint <> '')::int as uniques
        from scans where user_id = $1 and country <> '' and scanned_at >= $2 and scanned_at < $3
        group by country order by scans desc`,
       [userId, bounds.start, bounds.end],
     ),
+    sql.query<Row>(
+      `select count(distinct fingerprint) filter (where fingerprint <> '')::int as uniques,
+              count(*) filter (where city = '')::int as unplaced
+       from scans where user_id = $1 and scanned_at >= $2 and scanned_at < $3`,
+      [userId, bounds.start, bounds.end],
+    ),
+    sql.query<Row>(
+      `select city, region, country, count(*)::int as scans
+       from scans
+       where user_id = $1 and scanned_at >= $2 and scanned_at < $3 and (city <> '' or country <> '')
+       group by city, region, country
+       order by scans desc
+       limit 12`,
+      [userId, bounds.start, bounds.end],
+    ),
+    sql.query<Row>(
+      `select extract(hour from scanned_at at time zone 'utc')::int as hour, count(*)::int as scans
+       from scans where user_id = $1 and scanned_at >= $2 and scanned_at < $3
+       group by 1`,
+      [userId, bounds.start, bounds.end],
+    ),
+    sql.query<Row>(
+      `select t.medium,
+              count(s.id)::int as scans,
+              count(distinct s.fingerprint) filter (where s.fingerprint <> '')::int as uniques,
+              (select coalesce(sum(t2.distributed_qty), 0)::int from touchpoints t2 where t2.user_id = $1 and t2.medium = t.medium) as distributed
+       from touchpoints t
+       join qr_codes c on c.touchpoint_id = t.id and c.user_id = t.user_id
+       left join scans s on s.code_id = c.id and s.user_id = t.user_id and s.scanned_at >= $2 and s.scanned_at < $3
+       where t.user_id = $1
+       group by t.medium`,
+      [userId, bounds.start, bounds.end],
+    ),
   ]);
+  const distributed = num(yieldRow[0]?.distributed);
+  const uniques = num(yieldRow[0]?.uniques);
+  const days = seriesFor(series, span);
   const notes: { id: string; name: string; reason: string }[] = [];
   const seen = new Set<string>();
   function note(id: string, name: string, reason: string) {
@@ -1036,15 +1262,25 @@ export async function overview(userId: string, span: ReportWindow = daysWindow(1
     gatedCodes: num(counts[0]?.gated_codes),
     scans7: num(counts[0]?.scans7),
     unique7: num(counts[0]?.unique7),
-    scans: num(inWindow[0]?.scans),
-    unique: num(inWindow[0]?.uniques),
+    scans: days.reduce((sum, row) => sum + row.scans, 0),
+    unique: num(windowUnique[0]?.uniques),
     scansPrev: num(before[0]?.scans),
     window: span,
     countries: countryRows.map((row) => ({ code: str(row.country), name: countryName(str(row.country)), scans: num(row.scans), unique: num(row.uniques) }) satisfies CountryStat),
+    places: placeRows.map((row) => ({
+      city: str(row.city),
+      region: str(row.region),
+      country: str(row.country),
+      name: [str(row.city), countryName(str(row.country))].filter(Boolean).join(", ") || str(row.country),
+      scans: num(row.scans),
+    })),
+    unplaced: num(windowUnique[0]?.unplaced),
+    hours: fillHours(hourRows.map((row) => ({ hour: num(row.hour), scans: num(row.scans) }))),
+    media: rollMedia(mediumRows),
     expiringSoon: num(expiring[0]?.count),
     offlineYield: distributed > 0 ? uniques / distributed : null,
     distributed,
-    series: fillDays(series, 14),
+    series: days,
     top: top.map((r) => ({
       id: str(r.id),
       name: str(r.name),
@@ -1194,7 +1430,7 @@ export async function getTouchpoint(userId: string, id: string) {
   const closed = byKind.reduce((sum, row) => sum + row.count, 0);
   const mapped = codes.map(mapCode);
   const landed = await sql.query<Row>(
-    `select s.route_key as key, count(*)::int as scans, count(*) filter (where s.is_unique)::int as uniques
+    `select s.route_key as key, count(*)::int as scans, count(distinct s.fingerprint) filter (where s.fingerprint <> '')::int as uniques
      from scans s join qr_codes c on c.id = s.code_id
      where c.user_id = $1 and c.touchpoint_id = $2 and s.outcome = 'redirect' and s.route_key <> ''
      group by s.route_key`,
@@ -1222,6 +1458,8 @@ export async function getTouchpoint(userId: string, id: string) {
 export async function createTouchpoint(userId: string, input: TouchInput) {
   const clean = cleanTouch(input);
   if ("error" in clean) return clean;
+  const held = await takeSlot(userId, "placements");
+  if (held) return { error: held };
   const sql = await getSql();
   const id = newId("tp");
   await sql.query(
@@ -1250,6 +1488,7 @@ export async function updateTouchpoint(userId: string, id: string, input: TouchI
 export async function deleteTouchpoint(userId: string, id: string) {
   const sql = await getSql();
   const rows = await sql.query(`delete from touchpoints where id = $1 and user_id = $2 returning id`, [id, userId]);
+  if (rows.length > 0) await releaseSlot(userId, "placements");
   return rows.length > 0;
 }
 
@@ -1305,12 +1544,10 @@ export async function createKey(userId: string, name: string, scopes: Scope[]) {
   if (!cleanName) return { error: "Name the key." };
   const unique = [...new Set(scopes)];
   if (!unique.length) return { error: "Pick at least one scope." };
-  const rawBytes = new Uint8Array(24);
-  crypto.getRandomValues(rawBytes);
+  const held = await takeSlot(userId, "keys");
+  if (held) return { error: held };
   const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-  let body = "";
-  for (const b of rawBytes) body += alphabet[b % alphabet.length];
-  const token = `slt_live_${body}`;
+  const token = `slt_live_${randomFrom(alphabet, 24)}`;
   const prefix = token.slice(0, 16);
   const sql = await getSql();
   const id = newId("key");
@@ -1327,6 +1564,7 @@ export async function revokeKey(userId: string, id: string) {
     `update api_keys set revoked_at = now() where id = $1 and user_id = $2 and revoked_at is null returning id`,
     [id, userId],
   );
+  if (rows.length > 0) await releaseSlot(userId, "keys");
   return rows.length > 0;
 }
 
@@ -1340,8 +1578,16 @@ export async function authenticateKey(token: string) {
   );
   const row = rows[0];
   if (!row || row.revoked_at) return null;
-  await sql.query(`update api_keys set last_used_at = now() where id = $1`, [str(row.id)]);
-  return { userId: str(row.user_id), scopes: parseScopes(str(row.scopes)) };
+  return { userId: str(row.user_id), scopes: parseScopes(str(row.scopes)), keyId: str(row.id) };
+}
+
+export async function touchKey(keyId: string) {
+  const sql = await getSql();
+  await sql.query(
+    `update api_keys set last_used_at = now()
+     where id = $1 and (last_used_at is null or last_used_at < now() - interval '60 seconds')`,
+    [keyId],
+  );
 }
 
 export type WebhookRow = {
@@ -1359,10 +1605,17 @@ export async function listWebhooks(userId: string): Promise<WebhookRow[]> {
     `select id, url, secret, events, active, created_at from webhooks where user_id = $1 order by created_at desc`,
     [userId],
   );
+  const key = signingSecret();
+  for (const row of rows) {
+    const stored = str(row.secret);
+    if (stored && !sealedSecret(stored)) {
+      await sql.query(`update webhooks set secret = $1 where id = $2 and secret = $3`, [sealSecret(stored, key), str(row.id), stored]);
+    }
+  }
   return rows.map((r) => ({
     id: str(r.id),
     url: str(r.url),
-    secret: str(r.secret),
+    secret: openSecret(str(r.secret), key),
     events: str(r.events).split(",").filter(Boolean),
     active: Boolean(r.active),
     createdAt: iso(r.created_at) ?? "",
@@ -1375,16 +1628,16 @@ export async function createWebhook(userId: string, url: string, events: string[
   if (issue) return { error: issue };
   const allowed = events.filter((event) => event === "scan.recorded" || event === "scan.converted" || event === "code.expired");
   if (!allowed.length) return { error: "Pick at least one event." };
-  const secretBytes = new Uint8Array(18);
-  crypto.getRandomValues(secretBytes);
-  const secret = `whsec_${[...secretBytes].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+  const held = await takeSlot(userId, "webhooks");
+  if (held) return { error: held };
+  const secret = `whsec_${randomFrom("0123456789abcdef", 36)}`;
   const sql = await getSql();
   const id = newId("wh");
   await sql.query(`insert into webhooks (id, user_id, url, secret, events) values ($1,$2,$3,$4,$5)`, [
     id,
     userId,
     url.trim(),
-    secret,
+    sealSecret(secret, signingSecret()),
     allowed.join(","),
   ]);
   const hook = (await listWebhooks(userId)).find((w) => w.id === id);
@@ -1435,17 +1688,23 @@ export async function finishWebhookJob(id: string) {
   await sql.query(`delete from webhook_jobs where id = $1`, [id]);
 }
 
-export async function rescheduleWebhookJob(id: string, delaySeconds: number) {
+/** Remember endpoints that already accepted this event, then wait. */
+export async function markWebhookProgress(id: string, payload: unknown, delaySeconds: number) {
   const sql = await getSql();
   await sql.query(
-    `update webhook_jobs set locked_until = null, run_after = now() + ($2 || ' seconds')::interval where id = $1`,
-    [id, String(delaySeconds)],
+    `update webhook_jobs
+     set payload = $2::jsonb,
+         locked_until = null,
+         run_after = now() + ($3 || ' seconds')::interval
+     where id = $1`,
+    [id, JSON.stringify(payload ?? {}), String(delaySeconds)],
   );
 }
 
 export async function deleteWebhook(userId: string, id: string) {
   const sql = await getSql();
   const rows = await sql.query(`delete from webhooks where id = $1 and user_id = $2 returning id`, [id, userId]);
+  if (rows.length > 0) await releaseSlot(userId, "webhooks");
   return rows.length > 0;
 }
 
@@ -1543,6 +1802,10 @@ function emptyPayloadSafe(): CodePayload {
 }
 
 export async function seedSample(userId: string) {
+  if (isProductionRuntime()) return { error: "Sample data is not available in production." };
+  const sql = await getSql();
+  const scans = await sql.query(`select 1 from scans where user_id = $1 limit 1`, [userId]);
+  if (scans.length) return { error: "Sample data cannot load once the studio has scans." };
   const existing = await listCodes(userId, { limit: 1 });
   if (existing.codes.length) return { error: "Sample data only loads into an empty studio." };
   const harbor = await createTouchpoint(userId, {
@@ -1670,7 +1933,6 @@ export async function seedSample(userId: string) {
     if ("code" in result) codes.push(result.code);
   }
   if (!codes.length) return { error: "Could not seed symbols." };
-  const sql = await getSql();
   const devices = ["mobile", "mobile", "desktop", "tablet"];
   const oses = ["iOS", "Android", "macOS", "iOS"];
   const browsers = ["Safari", "Chrome", "Safari", "Safari"];
@@ -1691,6 +1953,21 @@ export async function seedSample(userId: string) {
          success_count = (select count(*)::int from scans where code_id = $1 and outcome in ('redirect', 'view'))
        where id = $1 and user_id = $2`,
       [code.id, userId],
+    );
+    await sql.query(
+      `insert into scan_days (code_id, user_id, day, scans)
+       select code_id, user_id, (scanned_at at time zone 'utc')::date, count(*)::int
+       from scans where code_id = $1
+       group by 1, 2, 3
+       on conflict (code_id, day) do update set scans = excluded.scans`,
+      [code.id],
+    );
+    await sql.query(
+      `insert into scan_seen (code_id, user_id, fingerprint)
+       select distinct code_id, user_id, fingerprint from scans
+       where code_id = $1 and fingerprint <> ''
+       on conflict (code_id, fingerprint) do nothing`,
+      [code.id],
     );
   }
   await saveSettings(userId, { workspaceName: "Sample studio", publicBase: "" });
@@ -1716,35 +1993,51 @@ export async function recordScan(input: {
   browser: string;
   referrer: string;
   locale: string;
-  outcome: string;
   country?: string;
+  region?: string;
+  city?: string;
+  outcome: string;
   routeKey?: string;
 }) {
   const sql = await getSql();
   const gate = await sql.query<Row>(
     `select
        (select id from scans where code_id = $1 and fingerprint = $2 and scanned_at > now() - interval '20 seconds' limit 1) as recent,
-       (select id from scans where code_id = $1 and fingerprint = $2 and scanned_at > now() - interval '24 hours' limit 1) as prior,
        (select 1 from scans where code_id = $1 and scanned_at > now() - interval '1 minute' offset 119 limit 1) as flooded`,
     [input.codeId, input.fingerprint],
   );
-  if (gate[0]?.recent) return { recorded: false, unique: false, scanId: null as string | null };
-  if (gate[0]?.flooded != null) return { recorded: false, unique: false, scanId: null as string | null };
-  const unique = gate[0]?.prior == null;
-  const towardCap = input.outcome === "redirect" || input.outcome === "view" ? 1 : 0;
+  if (gate[0]?.recent) return { recorded: false, unique: false, scanId: null as string | null, capped: false };
+  if (gate[0]?.flooded != null) return { recorded: false, unique: false, scanId: null as string | null, capped: false };
+  const towardCap = input.outcome === "redirect" || input.outcome === "view";
+  if (towardCap) {
+    const claimed = await claimSuccessSlot((text, params) => sql.query(text, params), input.codeId, input.userId);
+    if (!claimed) return { recorded: false, unique: false, scanId: null as string | null, capped: true };
+  }
   const scanId = newId("scan");
-  await sql.query(
-    `with inserted as (
-       insert into scans (id, code_id, user_id, fingerprint, device, os, browser, referrer, locale, is_unique, outcome, country, route_key)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$14,$15)
-       returning id
+  const rows = await sql.query<Row>(
+    `with seen as (
+       insert into scan_seen (code_id, user_id, fingerprint)
+       values ($2, $3, $4)
+       on conflict (code_id, fingerprint) do nothing
+       returning code_id
+     ),
+     inserted as (
+       insert into scans (id, code_id, user_id, fingerprint, device, os, browser, referrer, locale, is_unique, outcome, country, region, city, route_key)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9, (select count(*) from seen) > 0, $10,$11,$12,$13,$14)
+       returning code_id, user_id, scanned_at
+     ),
+     day as (
+       insert into scan_days (code_id, user_id, day, scans)
+       select code_id, user_id, (scanned_at at time zone 'utc')::date, 1 from inserted
+       on conflict (code_id, day) do update set scans = scan_days.scans + 1
+       returning code_id
      )
      update qr_codes set
        scan_count = scan_count + 1,
-       unique_count = unique_count + $12,
-       success_count = success_count + $13,
+       unique_count = unique_count + (select count(*)::int from seen),
        updated_at = now()
-     where id = $2 and user_id = $3`,
+     where id = (select code_id from inserted) and user_id = $3
+     returning (select count(*)::int from seen) as unique_n`,
     [
       scanId,
       input.codeId,
@@ -1753,17 +2046,21 @@ export async function recordScan(input: {
       input.device,
       input.os,
       input.browser,
-      input.referrer.slice(0, 300),
+      referrerPath(input.referrer),
       input.locale,
-      unique,
       input.outcome,
-      unique ? 1 : 0,
-      towardCap,
       countryCode(input.country),
+      cleanPlace(input.region, 40),
+      cleanPlace(input.city, 80),
       cleanRouteKey(input.routeKey),
     ],
   );
-  return { recorded: true, unique, scanId };
+  const unique = num(rows[0]?.unique_n) > 0;
+  return { recorded: true, unique, scanId, capped: false };
+}
+
+function cleanPlace(value: string | undefined, max: number): string {
+  return (value ?? "").replace(/[\r\n\t]+/g, " ").trim().slice(0, max);
 }
 
 export async function closeScan(scanId: string, kind: string, userId?: string) {
@@ -1805,6 +2102,17 @@ export async function recentDeniedCount(codeId: string, fingerprint: string) {
   return num(rows[0]?.n);
 }
 
+export async function recentDeniedCountForCode(codeId: string) {
+  const sql = await getSql();
+  const rows = await sql.query<Row>(
+    `select count(*)::int as n from scans
+     where code_id = $1 and outcome = 'denied'
+       and scanned_at > now() - interval '15 minutes'`,
+    [codeId],
+  );
+  return num(rows[0]?.n);
+}
+
 export async function upgradeGatePassword(userId: string, codeId: string, password: string) {
   const next = await hashPassword(password);
   const sql = await getSql();
@@ -1827,21 +2135,21 @@ export async function verifyGate(password: string, passwordHash: string) {
 const SHARE_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
 
 function shareToken(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(24));
-  return [...bytes].map((byte) => SHARE_ALPHABET[byte % SHARE_ALPHABET.length]).join("");
+  return randomFrom(SHARE_ALPHABET, 24);
 }
 
-export async function exportScans(userId: string, span: ReportWindow, codeId: string | null) {
+export async function exportScans(userId: string, span: ReportWindow, codeId: string | null, campaignId: string | null = null) {
   const sql = await getSql();
   const { start, end } = windowBounds(span);
   const rows = await sql.query<Row>(
-    `select s.scanned_at, c.name as symbol, s.device, s.os, s.browser, s.locale, s.outcome, s.country,
+    `select s.scanned_at, c.name as symbol, s.device, s.os, s.browser, s.locale, s.outcome, s.country, s.region, s.city, s.is_unique,
             coalesce((select kind from scan_outcomes o where o.scan_id = s.id), '') as closed
      from scans s join qr_codes c on c.id = s.code_id
-     where s.user_id = $1 and ($2 = '' or s.code_id = $2) and s.scanned_at >= $3 and s.scanned_at < $4
+     where s.user_id = $1 and ($2 = '' or s.code_id = $2) and ($3 = '' or c.campaign_id = $3)
+       and s.scanned_at >= $4 and s.scanned_at < $5
      order by s.scanned_at desc
      limit 5000`,
-    [userId, codeId ?? "", start, end],
+    [userId, codeId ?? "", campaignId ?? "", start, end],
   );
   const csv = scanCsv(rows.map((row): CsvScan => ({
     time: iso(row.scanned_at) ?? "",
@@ -1852,6 +2160,9 @@ export async function exportScans(userId: string, span: ReportWindow, codeId: st
     language: str(row.locale),
     outcome: str(row.outcome),
     closed: str(row.closed),
+    unique: row.is_unique ? "yes" : "no",
+    city: str(row.city),
+    region: str(row.region),
     country: str(row.country),
   })));
   return { csv, filename: "sleet-scans.csv", truncated: rows.length >= 5000, error: "" };
@@ -2001,10 +2312,28 @@ const CAMPAIGN_SELECT = `
   from campaigns g
 `;
 
-export async function listCampaigns(userId: string): Promise<CampaignRow[]> {
+export async function listCampaigns(userId: string, span?: ReportWindow | null): Promise<CampaignRow[]> {
   const sql = await getSql();
   const rows = await sql.query<Row>(`${CAMPAIGN_SELECT} where g.user_id = $1 order by g.created_at desc`, [userId]);
-  return rows.map(mapCampaign);
+  const mapped = rows.map(mapCampaign);
+  if (!span) return mapped;
+  const { start, end } = windowBounds(span);
+  const counts = await sql.query<Row>(
+    `select c.campaign_id as id,
+            count(s.id)::int as scans,
+            count(distinct s.fingerprint) filter (where s.fingerprint <> '')::int as uniques
+     from qr_codes c
+     left join scans s on s.code_id = c.id and s.scanned_at >= $2 and s.scanned_at < $3
+     where c.user_id = $1 and c.campaign_id is not null and c.campaign_id <> ''
+     group by c.campaign_id`,
+    [userId, start, end],
+  );
+  const byId = new Map(counts.map((row) => [str(row.id), { scans: num(row.scans), uniques: num(row.uniques) }]));
+  return mapped.map((row) => ({
+    ...row,
+    scans: byId.get(row.id)?.scans ?? 0,
+    uniques: byId.get(row.id)?.uniques ?? 0,
+  }));
 }
 
 export async function getCampaign(userId: string, id: string) {
@@ -2018,6 +2347,8 @@ export async function getCampaign(userId: string, id: string) {
 export async function createCampaign(userId: string, input: CampaignInput): Promise<{ campaign: CampaignRow } | { error: string }> {
   const problem = campaignIssue(input);
   if (problem) return { error: problem };
+  const held = await takeSlot(userId, "campaigns");
+  if (held) return { error: held };
   const sql = await getSql();
   const id = newId("cmp");
   await sql.query(
@@ -2077,5 +2408,325 @@ export async function deleteCampaign(userId: string, id: string): Promise<{ dele
   if (num(members[0]?.n) > 0) return { error: "Remove its symbols before deleting the campaign." };
   const rows = await sql.query(`delete from campaigns where id = $1 and user_id = $2 returning id`, [id, userId]);
   if (!rows.length) return { error: "Campaign not found." };
+  await releaseSlot(userId, "campaigns");
   return { deleted: true as const };
+}
+
+export async function inviteOpen(email: string): Promise<boolean> {
+  const sql = await getSql();
+  const rows = await sql.query(
+    `select id from platform_invites where lower(email) = $1 and accepted_at is null limit 1`,
+    [email.trim().toLowerCase()],
+  );
+  return rows.length > 0;
+}
+
+const SLOT_COPY: Record<keyof typeof STUDIO_LIMITS, { noun: string; verb: string }> = {
+  symbols: { noun: "symbols", verb: "Delete" },
+  campaigns: { noun: "campaigns", verb: "Delete" },
+  placements: { noun: "placements", verb: "Delete" },
+  webhooks: { noun: "webhooks", verb: "Delete" },
+  keys: { noun: "keys", verb: "Revoke" },
+  people: { noun: "people", verb: "Remove" },
+};
+
+/** One statement. A second create waits on the row lock, then sees the new count. */
+async function takeSlot(userId: string, kind: keyof typeof STUDIO_LIMITS): Promise<string | null> {
+  const sql = await getSql();
+  const limit = STUDIO_LIMITS[kind];
+  const rows = await sql.query<Row>(
+    `insert into studio_slots (user_id, kind, n)
+     values ($1, $2, 1)
+     on conflict (user_id, kind) do update
+       set n = studio_slots.n + 1
+       where studio_slots.n < $3
+     returning n`,
+    [userId, kind, limit],
+  );
+  if (rows.length) return null;
+  const copy = SLOT_COPY[kind];
+  return studioLimitMessage(copy.noun, limit, copy.verb);
+}
+
+async function releaseSlot(userId: string, kind: keyof typeof STUDIO_LIMITS) {
+  const sql = await getSql();
+  await sql.query(`update studio_slots set n = greatest(n - 1, 0) where user_id = $1 and kind = $2`, [userId, kind]);
+}
+
+export async function takeRateHit(bucket: string, limit: number, windowSeconds: number): Promise<{ ok: true } | { ok: false; retryAfter: number }> {
+  const sql = await getSql();
+  const rows = await sql.query<Row>(
+    `insert into rate_buckets (bucket, window_start, hits)
+     values ($1, now(), 1)
+     on conflict (bucket) do update set
+       hits = case
+         when rate_buckets.window_start > now() - ($2 || ' seconds')::interval then rate_buckets.hits + 1
+         else 1
+       end,
+       window_start = case
+         when rate_buckets.window_start > now() - ($2 || ' seconds')::interval then rate_buckets.window_start
+         else now()
+       end
+     returning hits, extract(epoch from window_start) as window_epoch`,
+    [bucket, String(windowSeconds)],
+  );
+  const hits = num(rows[0]?.hits);
+  if (hits > limit) {
+    const retryAfter = Math.max(1, Math.ceil(num(rows[0]?.window_epoch) + windowSeconds - Date.now() / 1000));
+    return { ok: false, retryAfter };
+  }
+  return { ok: true };
+}
+
+export async function readIdempotency(userId: string, method: string, path: string, key: string) {
+  const sql = await getSql();
+  const rows = await sql.query<Row>(
+    `select request_hash, status, response from idempotency_keys
+     where user_id = $1 and method = $2 and path = $3 and idem_key = $4
+       and created_at > now() - interval '24 hours'`,
+    [userId, method, path, key],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  return { hash: str(row.request_hash), status: num(row.status), body: str(row.response) };
+}
+
+export async function claimIdempotency(userId: string, method: string, path: string, key: string, hash: string): Promise<boolean> {
+  const sql = await getSql();
+  const rows = await sql.query(
+    `insert into idempotency_keys (user_id, method, path, idem_key, request_hash, status, response)
+     values ($1,$2,$3,$4,$5,0,'')
+     on conflict (user_id, method, path, idem_key) do nothing
+     returning idem_key`,
+    [userId, method, path, key, hash],
+  );
+  return rows.length > 0;
+}
+
+export async function finishIdempotency(
+  userId: string,
+  method: string,
+  path: string,
+  key: string,
+  status: number,
+  body: string,
+) {
+  const sql = await getSql();
+  await sql.query(
+    `update idempotency_keys set status = $5, response = $6
+     where user_id = $1 and method = $2 and path = $3 and idem_key = $4`,
+    [userId, method, path, key, status, body],
+  );
+}
+
+export async function reclaimIdempotency(userId: string, method: string, path: string, key: string, hash: string): Promise<boolean> {
+  const sql = await getSql();
+  const rows = await sql.query(
+    `update idempotency_keys
+     set created_at = now(), response = ''
+     where user_id = $1 and method = $2 and path = $3 and idem_key = $4
+       and status = 0 and request_hash = $5
+       and created_at < now() - interval '60 seconds'
+     returning idem_key`,
+    [userId, method, path, key, hash],
+  );
+  return rows.length > 0;
+}
+
+export async function dropIdempotency(userId: string, method: string, path: string, key: string) {
+  const sql = await getSql();
+  await sql.query(
+    `delete from idempotency_keys where user_id = $1 and method = $2 and path = $3 and idem_key = $4 and status = 0`,
+    [userId, method, path, key],
+  );
+}
+
+export async function purgeExpiredScans() {
+  const sql = await getSql();
+  const days = String(retentionDays());
+  await sql.query(
+    `delete from scans where id in (
+       select id from scans where scanned_at < now() - ($1 || ' days')::interval limit 500
+     )`,
+    [days],
+  );
+  await sql.query(
+    `delete from idempotency_keys
+     where created_at < now() - interval '24 hours'
+        or (status = 0 and created_at < now() - interval '2 minutes')`,
+  );
+  await sql.query(`delete from rate_buckets where window_start < now() - interval '2 minutes'`);
+}
+
+export function studioReadiness() {
+  return { production: isProductionRuntime(), checks: productionChecks(process.env, dbSource) };
+}
+
+export async function eraseWorkspace(userId: string) {
+  const sql = await getSql();
+  await sql.query(`delete from scans where user_id = $1`, [userId]);
+  await sql.query(`delete from scan_days where user_id = $1`, [userId]);
+  await sql.query(`delete from scan_seen where user_id = $1`, [userId]);
+  await sql.query(`delete from qr_codes where user_id = $1`, [userId]);
+  await sql.query(`delete from campaigns where user_id = $1`, [userId]);
+  await sql.query(`delete from touchpoints where user_id = $1`, [userId]);
+  await sql.query(`delete from webhook_deliveries where user_id = $1`, [userId]);
+  await sql.query(`delete from webhook_jobs where user_id = $1`, [userId]);
+  await sql.query(`delete from webhooks where user_id = $1`, [userId]);
+  await sql.query(`delete from api_keys where user_id = $1`, [userId]);
+  await sql.query(`delete from idempotency_keys where user_id = $1`, [userId]);
+  await sql.query(`delete from studio_settings where user_id = $1`, [userId]);
+  await sql.query(`delete from workspace_grants where owner_id = $1`, [userId]);
+  await sql.query(`delete from studio_slots where user_id = $1`, [userId]);
+  await sql.query(`delete from studio_focus where user_id = $1 or owner_id = $1`, [userId]);
+  await sql.query(`delete from scan_reads where user_id = $1`, [userId]);
+  return { ok: true as const };
+}
+
+export async function studioAccess(userId: string): Promise<{ ownerId: string; actorId: string; role: StudioRole; email: string }> {
+  const sql = await getSql();
+  const rows = await sql.query<Row>(
+    `select u.email as email, g.role as grant_role
+     from "user" u
+     left join studio_focus f on f.user_id = u.id
+     left join workspace_grants g
+       on g.owner_id = f.owner_id
+      and lower(g.email) = lower(u.email)
+      and g.revoked_at is null
+      and g.owner_id <> u.id
+     where u.id = $1`,
+    [userId],
+  );
+  const email = str(rows[0]?.email).trim().toLowerCase();
+  const grantRole = str(rows[0]?.grant_role);
+  const focusRows = email
+    ? await sql.query<Row>(`select owner_id from studio_focus where user_id = $1`, [userId])
+    : [];
+  const focus = str(focusRows[0]?.owner_id);
+  if (!rows[0] || !email || !focus || focus === userId || !grantRole) {
+    return { ownerId: userId, actorId: userId, role: "owner", email };
+  }
+  return {
+    ownerId: focus,
+    actorId: userId,
+    role: grantRole === "viewer" ? "viewer" : "editor",
+    email,
+  };
+}
+
+export async function listStudios(userId: string): Promise<{ ownerId: string; role: StudioRole; name: string }[]> {
+  const sql = await getSql();
+  const self = await sql.query<Row>(
+    `select u.email, coalesce(s.workspace_name, '') as name
+     from "user" u
+     left join studio_settings s on s.user_id = u.id
+     where u.id = $1`,
+    [userId],
+  );
+  const email = str(self[0]?.email).trim().toLowerCase();
+  const ownName = str(self[0]?.name).trim() || "Your studio";
+  if (!email) return [{ ownerId: userId, role: "owner", name: ownName }];
+  const grants = await sql.query<Row>(
+    `select g.owner_id, g.role, coalesce(s.workspace_name, '') as name
+     from workspace_grants g
+     left join studio_settings s on s.user_id = g.owner_id
+     where lower(g.email) = $1 and g.revoked_at is null and g.owner_id <> $2
+     order by g.created_at asc`,
+    [email, userId],
+  );
+  return [
+    { ownerId: userId, role: "owner", name: ownName },
+    ...grants.map((row) => ({
+      ownerId: str(row.owner_id),
+      role: (str(row.role) === "viewer" ? "viewer" : "editor") as StudioRole,
+      name: str(row.name).trim() || "Shared studio",
+    })),
+  ];
+}
+
+export async function setStudioFocus(userId: string, ownerId: string): Promise<{ ok: true } | { error: string }> {
+  const sql = await getSql();
+  if (ownerId === userId) {
+    await sql.query(`delete from studio_focus where user_id = $1`, [userId]);
+    return { ok: true };
+  }
+  const studios = await listStudios(userId);
+  if (!studios.some((studio) => studio.ownerId === ownerId && studio.role !== "owner")) {
+    return { error: "That studio is not open to you." };
+  }
+  await sql.query(
+    `insert into studio_focus (user_id, owner_id) values ($1, $2)
+     on conflict (user_id) do update set owner_id = excluded.owner_id`,
+    [userId, ownerId],
+  );
+  return { ok: true };
+}
+
+export async function listGrants(ownerId: string) {
+  const sql = await getSql();
+  const rows = await sql.query<Row>(
+    `select id, email, role, created_at from workspace_grants
+     where owner_id = $1 and revoked_at is null
+     order by created_at desc`,
+    [ownerId],
+  );
+  return rows.map((row) => ({ id: str(row.id), email: str(row.email), role: str(row.role) === "viewer" ? "viewer" as const : "editor" as const, createdAt: iso(row.created_at) ?? "" }));
+}
+
+export async function inviteGrant(ownerId: string, email: string, role: string, ownerEmail: string) {
+  const problem = inviteIssue({ email, ownerEmail, role });
+  if (problem) return { error: problem };
+  const saved = grantRole(role) as GrantRole;
+  const sql = await getSql();
+  const address = email.trim().toLowerCase();
+  const existing = await sql.query<Row>(
+    `select id from workspace_grants where owner_id = $1 and lower(email) = $2 and revoked_at is null`,
+    [ownerId, address],
+  );
+  if (existing[0]) {
+    await sql.query(`update workspace_grants set role = $2 where id = $1`, [str(existing[0].id), saved]);
+    return { grant: { id: str(existing[0].id), email: address, role: saved } };
+  }
+  const held = await takeSlot(ownerId, "people");
+  if (held) return { error: held };
+  const id = newId("grant");
+  await sql.query(
+    `insert into workspace_grants (id, owner_id, email, role) values ($1,$2,$3,$4)`,
+    [id, ownerId, address, saved],
+  );
+  return { grant: { id, email: address, role: saved } };
+}
+
+export async function revokeGrant(ownerId: string, id: string) {
+  const sql = await getSql();
+  const rows = await sql.query<Row>(
+    `update workspace_grants set revoked_at = now() where id = $1 and owner_id = $2 and revoked_at is null returning id`,
+    [id, ownerId],
+  );
+  if (rows.length > 0) await releaseSlot(ownerId, "people");
+  return { revoked: rows.length > 0 };
+}
+
+export async function listReads(userId: string) {
+  const sql = await getSql();
+  const rows = await sql.query<Row>(
+    `select id, text, read_at from scan_reads where user_id = $1 order by read_at desc limit 30`,
+    [userId],
+  );
+  return rows.map((row) => ({ id: str(row.id), text: str(row.text), readAt: iso(row.read_at) ?? "" }));
+}
+
+export async function saveRead(userId: string, text: string) {
+  const value = text.replace(/\s+/g, " ").trim().slice(0, 2000);
+  if (!value) return { error: "Nothing to keep." };
+  const sql = await getSql();
+  const id = newId("read");
+  await sql.query(`insert into scan_reads (id, user_id, text) values ($1,$2,$3)`, [id, userId, value]);
+  return { read: { id, text: value } };
+}
+
+export async function deleteRead(userId: string, id: string) {
+  const sql = await getSql();
+  const rows = await sql.query<Row>(`delete from scan_reads where id = $1 and user_id = $2 returning id`, [id, userId]);
+  return { deleted: rows.length > 0 };
 }

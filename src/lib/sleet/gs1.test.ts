@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { canonicalLinkType, gs1Path, linkTypeVoc, normalizeGtin, parseGs1Path } from "./gs1.ts";
+import { canonicalLinkType, gs1Path, linksetDocument, linkTypeVoc, normalizeGtin, parseGs1Path, qualifierOk } from "./gs1.ts";
 import { pickMarket, regionFromAcceptLanguage } from "./market.ts";
 import { emptyPayload, validateInput, type CodeInput } from "./model.ts";
 import { defaultDesign } from "./model.ts";
@@ -36,6 +36,25 @@ describe("digital link path", () => {
     assert.equal(parseGs1Path("/r/spring"), null);
     assert.equal(canonicalLinkType("https://gs1.org/voc/pip"), "gs1:pip");
     assert.equal(linkTypeVoc("gs1:dpp"), "https://gs1.org/voc/dpp");
+    assert.equal(qualifierOk("LOT.1"), true);
+    assert.equal(qualifierOk("A+B"), true);
+    assert.equal(qualifierOk("a/b"), false);
+    assert.equal(qualifierOk("has space"), false);
+    assert.equal(qualifierOk("x".repeat(21)), false);
+    assert.deepEqual(parseGs1Path("/01/00000096385074/10/LOT.1"), {
+      gtin: "00000096385074",
+      lot: "LOT.1",
+      serial: "",
+    });
+    const doc = linksetDocument("https://go.brand.com/01/00000096385074?linkType=gs1:pip", [
+      { linkType: "gs1:pip", url: "https://brand.example/pip", lang: "", region: "" },
+      { linkType: "gs1:instructions", url: "https://brand.example/help", lang: "en", region: "GB" },
+    ]);
+    assert.equal(doc.linkset[0]?.anchor, "https://go.brand.com/01/00000096385074");
+    const pip = doc.linkset[0]?.["https://gs1.org/voc/pip"] as { href: string; hreflang?: string[] }[];
+    const help = doc.linkset[0]?.["https://gs1.org/voc/instructions"] as { href: string; hreflang?: string[] }[];
+    assert.deepEqual(pip, [{ href: "https://brand.example/pip" }]);
+    assert.deepEqual(help, [{ href: "https://brand.example/help", hreflang: ["en-GB"] }]);
   });
 });
 

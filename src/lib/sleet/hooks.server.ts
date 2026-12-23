@@ -1,19 +1,9 @@
-import { activeWebhooks, claimWebhookJobs, enqueueWebhookJob, finishWebhookJob, listWebhooks, recordDelivery, rescheduleWebhookJob, type WebhookRow } from "./data.server";
+import { activeWebhooks, claimWebhookJobs, enqueueWebhookJob, finishWebhookJob, listWebhooks, markWebhookProgress, recordDelivery, type WebhookRow } from "./data.server";
+import { pinnedFetch } from "./guard.server";
 import { newId } from "./model";
-import { webhookBackoffSeconds } from "./rules";
+import { deliveredHookIds, pendingWebhookIds, webhookBackoffSeconds, webhookEnvelope, withDelivered } from "./rules";
+import { webhookSignature } from "./sign";
 import { startWebhookWorker } from "./worker.server";
-
-async function sign(secret: string, body: string): Promise<string> {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(body));
-  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
 
 export function deferAfterResponse(work: Promise<unknown>, request?: Request) {
   const safe = work.catch((error) => {
@@ -28,83 +18,70 @@ export function deferAfterResponse(work: Promise<unknown>, request?: Request) {
 }
 
 async function deliver(userId: string, hook: WebhookRow, event: string, data: unknown): Promise<boolean> {
-  const { assertPublicWebhook } = await import("./guard.server");
-  const issue = await assertPublicWebhook(hook.url);
-  if (issue) {
-    await recordDelivery({ webhookId: hook.id, userId, event, ok: false, statusCode: null, detail: issue });
+  const { body } = webhookEnvelope(event, data, new Date().toISOString(), newId("evt"));
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const signature = await webhookSignature(hook.secret, timestamp, body);
+  const result = await pinnedFetch(hook.url, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-sleet-event": event,
+      "x-sleet-timestamp": timestamp,
+      "x-sleet-signature": `sha256=${signature}`,
+    },
+    body,
+    timeoutMs: 5000,
+  });
+  if ("error" in result) {
+    await recordDelivery({ webhookId: hook.id, userId, event, ok: false, statusCode: null, detail: result.error });
     return false;
   }
-  const wrapped = data && typeof data === "object" && "id" in data && "data" in data ? (data as { id: unknown; data: unknown }) : null;
-  const body = JSON.stringify({
-    id: wrapped && typeof wrapped.id === "string" ? wrapped.id : newId("evt"),
-    type: event,
-    created_at: new Date().toISOString(),
-    data: wrapped ? wrapped.data : data,
-  });
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 5000);
-  try {
-    const signature = await sign(hook.secret, body);
-    const res = await fetch(hook.url, {
-      method: "POST",
-      redirect: "manual",
-      headers: {
-        "content-type": "application/json",
-        "x-sleet-event": event,
-        "x-sleet-signature": `sha256=${signature}`,
-      },
-      body,
-      signal: ctrl.signal,
-    });
-    if (res.status >= 300 && res.status < 400) {
-      await recordDelivery({
-        webhookId: hook.id,
-        userId,
-        event,
-        ok: false,
-        statusCode: res.status,
-        detail: "Redirects are not followed.",
-      });
-      return false;
-    }
-    await recordDelivery({
-      webhookId: hook.id,
-      userId,
-      event,
-      ok: res.ok,
-      statusCode: res.status,
-      detail: res.ok ? "Delivered" : `HTTP ${res.status}`,
-    });
-    return res.ok;
-  } catch (error) {
-    const timedOut = error instanceof Error && error.name === "AbortError";
+  if (result.status >= 300 && result.status < 400) {
     await recordDelivery({
       webhookId: hook.id,
       userId,
       event,
       ok: false,
-      statusCode: null,
-      detail: timedOut ? "Timed out" : "Delivery failed",
+      statusCode: result.status,
+      detail: "Redirects are not followed.",
     });
     return false;
-  } finally {
-    clearTimeout(timer);
   }
+  const ok = result.status >= 200 && result.status < 300;
+  await recordDelivery({
+    webhookId: hook.id,
+    userId,
+    event,
+    ok,
+    statusCode: result.status,
+    detail: ok ? "Delivered" : `HTTP ${result.status}`,
+  });
+  return ok;
 }
 
 export async function drainWebhookJobs(limit = 4) {
   const jobs = await claimWebhookJobs(limit);
   for (const job of jobs) {
     const hooks = await activeWebhooks(job.userId, job.event);
-    const results = await Promise.all(hooks.map((hook) => deliver(job.userId, hook, job.event, job.payload)));
-    const failed = hooks.length > 0 && results.some((ok) => !ok);
-    if (!failed) {
+    const already = deliveredHookIds(job.payload);
+    const pending = new Set(pendingWebhookIds(hooks.map((hook) => hook.id), already));
+    const due = hooks.filter((hook) => pending.has(hook.id));
+    if (!due.length) {
+      await finishWebhookJob(job.id);
+      continue;
+    }
+    const results = await Promise.all(due.map(async (hook) => ({ id: hook.id, ok: await deliver(job.userId, hook, job.event, job.payload) })));
+    const accepted = [...already, ...results.filter((row) => row.ok).map((row) => row.id)];
+    if (results.every((row) => row.ok)) {
       await finishWebhookJob(job.id);
       continue;
     }
     const delay = webhookBackoffSeconds(job.attempts);
-    if (delay == null) await finishWebhookJob(job.id);
-    else await rescheduleWebhookJob(job.id, delay);
+    if (delay == null) {
+      await finishWebhookJob(job.id);
+      continue;
+    }
+    await markWebhookProgress(job.id, withDelivered(job.payload, accepted), delay);
   }
 }
 
@@ -132,4 +109,3 @@ export async function testWebhook(userId: string, id: string) {
 }
 
 startWebhookWorker();
-

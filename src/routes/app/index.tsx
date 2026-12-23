@@ -1,11 +1,11 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { formatDistanceToNow } from "date-fns";
-import { CountryList, ExportScans, WindowBar, windowLabel } from "@/components/studio/report";
+import { CountryList, ExportScans, HourStrip, MediumTable, PlaceList, WindowBar, windowLabel } from "@/components/studio/report";
 import { ScanChart } from "@/components/studio/chart";
 import { Button, Pill } from "@/components/ui";
 import { RedirectToSignIn } from "@/lib/auth/gates";
-import { fetchOverview, loadSample } from "@/lib/sleet/fns";
+import { fetchOverview, fetchPublicConfig, loadSample } from "@/lib/sleet/fns";
 import { isKind, symbolPath } from "@/lib/sleet/model";
 import { reportWindow } from "@/lib/sleet/window";
 import { useState } from "react";
@@ -20,6 +20,7 @@ function OverviewPage() {
     queryFn: () => fetchOverview({ data: { preset: span.preset, from: span.from, to: span.to } }),
     placeholderData: keepPreviousData,
   });
+  const config = useQuery({ queryKey: ["public-config"], queryFn: () => fetchPublicConfig() });
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   if (query.isLoading) return <p className="text-sm text-muted">Loading the ledger…</p>;
@@ -27,7 +28,6 @@ function OverviewPage() {
   const data = query.data;
   if (!data) return null;
 
-  const uniqueRate = data.scans > 0 ? Math.round((data.unique / data.scans) * 100) : 0;
   const yieldLabel = data.offlineYield == null ? "—" : `${Math.round(data.offlineYield * 1000) / 10}%`;
   const empty = data.totalCodes === 0;
   const deviceMax = Math.max(1, ...data.devices.map((row) => row.count));
@@ -74,9 +74,11 @@ function OverviewPage() {
             <Step n="03" title="Issue a partner key" body="Scopes decide whether they can write symbols or only see totals." to="/app/developers" action="Open keys" />
           </ol>
           <div className="mt-6 flex flex-wrap items-center gap-3">
-            <Button tone="ink" disabled={busy} onClick={() => void onSample()}>
-              {busy ? "Loading…" : "Load a sample fortnight"}
-            </Button>
+            {config.data?.sample ? (
+              <Button tone="ink" disabled={busy} onClick={() => void onSample()}>
+                {busy ? "Loading…" : "Load a sample fortnight"}
+              </Button>
+            ) : null}
             {note ? <p className="text-sm text-danger">{note}</p> : null}
           </div>
         </section>
@@ -84,7 +86,7 @@ function OverviewPage() {
 
       <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Stat label="Scans" value={String(data.scans)} hint={compare(data.scans, data.scansPrev, data.window.days)} />
-        <Stat label="Unique rate" value={`${uniqueRate}%`} hint={`${data.unique} unique of ${data.scans}`} />
+        <Stat label="Unique users" value={String(data.unique)} hint="One device and network. Not a named person." />
         <Stat label="Live symbols" value={String(data.activeCodes)} hint={`${data.totalCodes} in the workspace`} />
         <Stat label="Offline yield" value={yieldLabel} hint={data.distributed ? `${data.distributed} pieces distributed` : "Log a drop to measure"} />
       </dl>
@@ -104,13 +106,14 @@ function OverviewPage() {
           </div>
           <Link to="/app/touchpoints" className="text-sm text-signal">All placements</Link>
         </div>
+        <div className="overflow-x-auto">
         <table className="w-full text-left text-sm">
           <tbody>
             {data.placements.length === 0 ? <tr><td className="px-4 py-4 text-muted">No placements yet. A symbol with no touchpoint cannot have a yield.</td></tr> : null}
             {data.placements.map((row) => (
               <tr key={row.id} className="border-t border-line">
-                <td className="px-4 py-3">
-                  <Link to="/app/touchpoints/$touchpointId" params={{ touchpointId: row.id }} className="font-medium">{row.name}</Link>
+                <td className="min-w-0 px-4 py-3">
+                  <Link to="/app/touchpoints/$touchpointId" params={{ touchpointId: row.id }} className="font-medium break-words">{row.name}</Link>
                   <p className="text-xs text-muted">{row.status.replaceAll("_", " ")}</p>
                 </td>
                 <td className="px-3 py-3 text-right tabular-nums text-muted">{row.distributed} out</td>
@@ -119,6 +122,7 @@ function OverviewPage() {
             ))}
           </tbody>
         </table>
+        </div>
       </section>
 
       <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1.6fr)_minmax(16rem,1fr)]">
@@ -126,10 +130,11 @@ function OverviewPage() {
           <div className="mb-2 flex items-end justify-between gap-3">
             <div>
               <h2 className="font-medium">Scan volume</h2>
-              <p className="text-xs text-muted">Filled is every open. The line is a first visit from that device.</p>
+              <p className="text-xs text-muted">Filled is every open, including visits whose rows were deleted. The line is distinct devices still on file.</p>
             </div>
           </div>
           <ScanChart data={data.series} />
+          <HourStrip rows={data.hours} />
         </section>
         <section className="border border-line bg-surface p-4 md:p-6">
           <h2 className="font-medium">Devices</h2>
@@ -147,27 +152,39 @@ function OverviewPage() {
               </li>
             ))}
           </ul>
+          <h3 className="mt-6 font-medium">Place</h3>
+          <p className="mt-1 mb-3 text-xs text-muted">City when the network sends one. No map pin.</p>
+          <PlaceList rows={data.places} unplaced={data.unplaced} />
           <h3 className="mt-6 font-medium">Country</h3>
-          <p className="mt-1 mb-3 text-xs text-muted">Two-letter code. No city and no address.</p>
+          <p className="mt-1 mb-3 text-xs text-muted">From the edge header only. A language tag is not a country.</p>
           <CountryList rows={data.countries} total={data.scans} />
         </section>
       </div>
+
+      <section className="border border-line bg-surface">
+        <div className="border-b border-line px-4 py-3">
+          <h2 className="font-medium">Medium</h2>
+          <p className="text-xs text-muted">Scans in this window, summed by placement type. Yield is unique users divided by pieces put out.</p>
+        </div>
+        <MediumTable rows={data.media} />
+      </section>
 
       <div className="grid gap-6 lg:grid-cols-2">
         <section className="border border-line bg-surface">
           <div className="flex items-center justify-between border-b border-line px-4 py-3">
             <h2 className="font-medium">Most scanned</h2>
-            <Link to="/app/codes" search={{ q: "" }} className="text-sm text-signal">All codes</Link>
+            <Link to="/app/codes" search={{ q: "" }} className="shrink-0 text-sm text-signal">All codes</Link>
           </div>
+          <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <tbody>
               {data.top.length === 0 ? <tr><td className="px-4 py-4 text-muted">No symbols yet.</td></tr> : null}
               {data.top.map((row, index) => (
                 <tr key={row.id} className="border-t border-line">
                   <td className="px-4 py-3 font-mono text-xs text-muted">{String(index + 1).padStart(2, "0")}</td>
-                  <td className="px-3 py-3">
-                    <Link to="/app/codes/$codeId" params={{ codeId: row.id }} className="font-medium">{row.name}</Link>
-                    <p className="font-mono text-xs text-muted">{printedPath(row)}</p>
+                  <td className="min-w-0 px-3 py-3">
+                    <Link to="/app/codes/$codeId" params={{ codeId: row.id }} className="break-words font-medium">{row.name}</Link>
+                    <p className="break-all font-mono text-xs text-muted">{printedPath(row)}</p>
                   </td>
                   <td className="px-4 py-3 text-right tabular-nums">
                     <span className="font-medium">{row.scans}</span>
@@ -177,6 +194,7 @@ function OverviewPage() {
               ))}
             </tbody>
           </table>
+          </div>
         </section>
         <section className="border border-line bg-surface">
           <div className="border-b border-line px-4 py-3">
@@ -185,9 +203,9 @@ function OverviewPage() {
           <ul className="divide-y divide-line">
             {data.attention.length === 0 ? <li className="px-4 py-4 text-sm text-muted">Nothing is expiring or sitting silent in market.</li> : null}
             {data.attention.map((row) => (
-              <li key={row.id + row.reason} className="flex items-center justify-between gap-3 px-4 py-3">
-                <Link to="/app/codes/$codeId" params={{ codeId: row.id }} className="font-medium">{row.name}</Link>
-                <span className="text-right text-sm text-copper">{row.reason}</span>
+              <li key={row.id + row.reason} className="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+                <Link to="/app/codes/$codeId" params={{ codeId: row.id }} className="min-w-0 break-words font-medium">{row.name}</Link>
+                <span className="text-sm text-copper sm:max-w-48 sm:shrink-0 sm:text-right">{row.reason}</span>
               </li>
             ))}
           </ul>
@@ -199,14 +217,14 @@ function OverviewPage() {
           <h2 className="font-medium">Latest scans</h2>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[40rem] text-left text-sm">
+          <table className="w-full text-left text-sm">
             <thead className="text-muted">
               <tr>
                 <th className="px-4 py-3 font-medium">When</th>
                 <th className="px-3 py-3 font-medium">Symbol</th>
-                <th className="px-3 py-3 font-medium">Device</th>
+                <th className="hidden px-3 py-3 font-medium md:table-cell">Device</th>
                 <th className="px-3 py-3 font-medium">Outcome</th>
-                <th className="px-4 py-3 font-medium">Visit</th>
+                <th className="hidden px-4 py-3 font-medium sm:table-cell">Visit</th>
               </tr>
             </thead>
             <tbody>
@@ -218,11 +236,11 @@ function OverviewPage() {
                   <td className="px-4 py-3 font-mono text-xs text-muted">{ago(row.scannedAt)}</td>
                   <td className="px-3 py-3">
                     <span className="font-medium">{row.codeName}</span>
-                    <span className="ml-2 font-mono text-xs text-muted">{printedPath(row)}</span>
+                    <span className="mt-0.5 block truncate font-mono text-xs text-muted">{printedPath(row)}</span>
                   </td>
-                  <td className="px-3 py-3 text-ink-soft">{row.device} · {row.os} · {row.browser}</td>
+                  <td className="hidden px-3 py-3 text-ink-soft md:table-cell">{row.device} · {row.os} · {row.browser}</td>
                   <td className="px-3 py-3"><Pill tone={row.outcome === "redirect" || row.outcome === "view" ? "signal" : "copper"}>{row.outcome}</Pill></td>
-                  <td className="px-4 py-3 text-muted">{row.isUnique ? "First" : "Repeat"}</td>
+                  <td className="hidden px-4 py-3 text-muted sm:table-cell">{row.isUnique ? "First" : "Repeat"}</td>
                 </tr>
               ))}
             </tbody>

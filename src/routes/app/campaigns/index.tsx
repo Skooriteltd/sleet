@@ -4,12 +4,18 @@ import { useState } from "react";
 import { Button, Field, Input, Pill } from "@/components/ui";
 import { RedirectToSignIn } from "@/lib/auth/gates";
 import { fetchCampaigns, saveCampaign } from "@/lib/sleet/fns";
+import { WindowBar, windowLabel } from "@/components/studio/report";
+import { reportWindow } from "@/lib/sleet/window";
 
 export const Route = createFileRoute("/app/campaigns/")({ component: CampaignsPage });
 
 function CampaignsPage() {
   const queryClient = useQueryClient();
-  const query = useQuery({ queryKey: ["campaigns"], queryFn: () => fetchCampaigns() });
+  const [span, setSpan] = useState(() => reportWindow({ preset: "30" }));
+  const query = useQuery({
+    queryKey: ["campaigns", span.from, span.to],
+    queryFn: () => fetchCampaigns({ data: { preset: span.preset, from: span.from, to: span.to } }),
+  });
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [starts, setStarts] = useState("");
@@ -62,9 +68,13 @@ function CampaignsPage() {
         <div>
           <p className="font-mono text-xs tracking-widest text-signal">GROUP</p>
           <h1 className="mt-2 font-display text-4xl">Campaigns</h1>
+          <p className="mt-2 max-w-xl text-sm text-ink-soft">{windowLabel(span)}. Scan totals stay after visit rows are deleted. Unique users are counted from the rows still on file.</p>
           <p className="mt-2 max-w-2xl text-sm text-ink-soft">A campaign is optional. A symbol on one inherits its active state and dates, and the totals below are the sum of its members.</p>
         </div>
-        <Button tone={open ? "ghost" : "ink"} onClick={() => setOpen((value) => !value)}>{open ? "Close" : "New campaign"}</Button>
+        <div className="flex flex-wrap items-center gap-3">
+          <WindowBar span={span} onChange={setSpan} />
+          <Button tone={open ? "ghost" : "ink"} onClick={() => setOpen((value) => !value)}>{open ? "Close" : "New campaign"}</Button>
+        </div>
       </div>
       {open ? (
         <form
@@ -82,7 +92,7 @@ function CampaignsPage() {
         </form>
       ) : null}
       <div className="overflow-x-auto border border-line bg-surface">
-        <table className="w-full min-w-[40rem] text-left text-sm">
+        <table className="w-full text-left text-sm">
           <thead className="text-muted">
             <tr>
               <th className="px-4 py-3 font-medium">Campaign</th>

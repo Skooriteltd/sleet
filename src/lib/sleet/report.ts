@@ -1,3 +1,4 @@
+import { csvCell } from "./csv.ts";
 import { GS1_LINK_TYPES } from "./gs1.ts";
 import type { MarketRule } from "./market.ts";
 
@@ -18,6 +19,14 @@ export type CountryStat = {
   unique: number;
 };
 
+export type PlaceStat = {
+  city: string;
+  region: string;
+  country: string;
+  name: string;
+  scans: number;
+};
+
 export type CsvScan = {
   time: string;
   symbol: string;
@@ -27,6 +36,9 @@ export type CsvScan = {
   language: string;
   outcome: string;
   closed: string;
+  unique: string;
+  city: string;
+  region: string;
   country: string;
 };
 
@@ -93,23 +105,22 @@ export function mergeRules(configured: string[], counts: { key: string; scans: n
   }));
 }
 
-const CSV_HEADER = "time,symbol,device,os,browser,language,outcome,closed,country";
+const CSV_HEADER = "time,symbol,device,os,browser,language,outcome,closed,unique,city,region,country";
 
 export function scanCsv(rows: CsvScan[]): string {
   const lines = [CSV_HEADER];
   for (const row of rows) {
     lines.push(
-      [row.time, row.symbol, row.device, row.os, row.browser, row.language, row.outcome, row.closed, row.country]
-        .map(csvCell)
+      [row.time, row.symbol, row.device, row.os, row.browser, row.language, row.outcome, row.closed, row.unique, row.city, row.region, row.country]
+        .map((value) => csvCell(value))
         .join(","),
     );
   }
   return `${lines.join("\n")}\n`;
 }
 
-function csvCell(value: string): string {
-  const text = value.replaceAll("\r", " ").replaceAll("\n", " ");
-  if (/^[=+\-@]/.test(text)) return `'${text.replaceAll('"', '""')}`;
-  if (/[",]/.test(text)) return `"${text.replaceAll('"', '""')}"`;
-  return text;
+/** Twenty-four UTC hours. Missing hours stay zero so morning and evening cannot merge. */
+export function fillHours(rows: { hour: number; scans: number }[]): { hour: number; scans: number }[] {
+  const map = new Map(rows.map((row) => [row.hour, row.scans]));
+  return Array.from({ length: 24 }, (_, hour) => ({ hour, scans: map.get(hour) ?? 0 }));
 }
