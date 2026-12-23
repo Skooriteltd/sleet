@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AppRouteRouteImport } from './routes/app/route'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as MakeRouteImport } from './routes/make'
 import { Route as R01SplatRouteImport } from './routes/01/$'
 import { Route as AppIndexRouteImport } from './routes/app/index'
 import { Route as AppDevelopersRouteImport } from './routes/app/developers'
@@ -45,6 +46,11 @@ const AppRouteRoute = AppRouteRouteImport.update({
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
   path: '/login',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const MakeRoute = MakeRouteImport.update({
+  id: '/make',
+  path: '/make',
   getParentRoute: () => rootRouteImport,
 } as any)
 const R01SplatRoute = R01SplatRouteImport.update({
@@ -148,6 +154,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/app': typeof AppRouteRouteWithChildren
   '/login': typeof LoginRoute
+  '/make': typeof MakeRoute
   '/01/$': typeof R01SplatRoute
   '/app/developers': typeof AppDevelopersRoute
   '/app/platform': typeof AppPlatformRoute
@@ -171,6 +178,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
+  '/make': typeof MakeRoute
   '/01/$': typeof R01SplatRoute
   '/app/developers': typeof AppDevelopersRoute
   '/app/platform': typeof AppPlatformRoute
@@ -196,6 +204,7 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/app': typeof AppRouteRouteWithChildren
   '/login': typeof LoginRoute
+  '/make': typeof MakeRoute
   '/01/$': typeof R01SplatRoute
   '/app/developers': typeof AppDevelopersRoute
   '/app/platform': typeof AppPlatformRoute
@@ -222,6 +231,7 @@ export interface FileRouteTypes {
     | '/'
     | '/app'
     | '/login'
+    | '/make'
     | '/01/$'
     | '/app/developers'
     | '/app/platform'
@@ -245,6 +255,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/login'
+    | '/make'
     | '/01/$'
     | '/app/developers'
     | '/app/platform'
@@ -269,6 +280,7 @@ export interface FileRouteTypes {
     | '/'
     | '/app'
     | '/login'
+    | '/make'
     | '/01/$'
     | '/app/developers'
     | '/app/platform'
@@ -294,6 +306,7 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AppRouteRoute: typeof AppRouteRouteWithChildren
   LoginRoute: typeof LoginRoute
+  MakeRoute: typeof MakeRoute
   R01SplatRoute: typeof R01SplatRoute
   RSlugRoute: typeof RSlugRoute
   ShareTokenRoute: typeof ShareTokenRoute
@@ -325,6 +338,13 @@ declare module '@tanstack/react-router' {
       path: '/login'
       fullPath: '/login'
       preLoaderRoute: typeof LoginRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/make': {
+      id: '/make'
+      path: '/make'
+      fullPath: '/make'
+      preLoaderRoute: typeof MakeRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/01/$': {
@@ -499,6 +519,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AppRouteRoute: AppRouteRouteWithChildren,
   LoginRoute: LoginRoute,
+  MakeRoute: MakeRoute,
   R01SplatRoute: R01SplatRoute,
   RSlugRoute: RSlugRoute,
   ShareTokenRoute: ShareTokenRoute,

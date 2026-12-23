@@ -1,6 +1,6 @@
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { Braces, Flag, LayoutDashboard, MapPin, Menu, QrCode, Search, Shield, Webhook, X } from "lucide-react";
+import { Braces, Flag, LayoutDashboard, MapPin, Menu, QrCode, Scan, Search, Shield, Webhook, X } from "lucide-react";
 import type { ReactNode } from "react";
 import { useState } from "react";
 import { UserButton } from "@/lib/auth/gates";
@@ -14,6 +14,7 @@ const GROUPS = [
     items: [
       { to: "/app", label: "Overview", icon: LayoutDashboard, exact: true },
       { to: "/app/codes", label: "Codes", icon: QrCode, exact: false },
+      { to: "/make", label: "Maker", icon: Scan, exact: true },
       { to: "/app/campaigns", label: "Campaigns", icon: Flag, exact: false },
       { to: "/app/touchpoints", label: "Touchpoints", icon: MapPin, exact: false },
     ],
