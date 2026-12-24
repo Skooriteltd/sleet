@@ -4,6 +4,7 @@ import { trustedClientIp, trustedRequestHost } from "./client-ip.ts";
 import { colorsContrast, defaultDesign, isHttpUrl, sanitizeDesign, unbiasedIndex, validateInput, emptyPayload, type CodeInput } from "./model.ts";
 import { webhookSignature } from "./sign.ts";
 import { emailAndPasswordConfig } from "../auth/email-password.ts";
+import { publicIndex } from "./index-doc.ts";
 import { accountLetter, authActionUrl } from "./mail.ts";
 import { openSecret, sealSecret } from "./seal.ts";
 import { addressReady, idempotencyDecision, idempotencyKeyIssue, isProductionRuntime, ledgerLine, mailReady, overStudioLimit, productionChecks, referrerPath, retentionDays, signupBucket, signupEmailFromBody, signupGate, signupOpen, STUDIO_LIMITS } from "./runtime.ts";
@@ -123,6 +124,26 @@ describe("runtime policy", () => {
     assert.equal(idempotencyDecision(null, "h"), "fresh");
     assert.equal(idempotencyDecision({ hash: "h" }, "h"), "replay");
     assert.equal(idempotencyDecision({ hash: "h" }, "other"), "conflict");
+  });
+});
+
+describe("public index", () => {
+  it("tells a stranger how to create a symbol and read scans", () => {
+    const doc = publicIndex({});
+    assert.equal(doc.auth.header.startsWith("Authorization: Bearer "), true);
+    assert.match(doc.auth.obtain, /Developers/);
+    assert.equal(doc.limits.requests_per_key_per_minute, 60);
+    assert.equal(doc.limits.symbols, 200);
+    assert.equal(doc.create.example.kind, "link");
+    assert.equal(doc.create.kinds.gs1.includes("gs1:pip"), true);
+    assert.equal(doc.scans.fields.includes("scanned_at"), true);
+    assert.equal(doc.scans.fields.includes("fingerprint"), false);
+    assert.match(doc.webhooks.delivery.signature, /HMAC-SHA256/);
+    assert.equal(doc.errors.shape.error.code, "invalid");
+    assert.equal(doc.endpoints.some((row) => row.path === "/api/v1/codes" && row.method === "POST"), true);
+    assert.match(doc.curl, /POST \/api\/v1\/codes/);
+    assert.match(publicIndex({}, "https://go.example").curl, /https:\/\/go\.example\/api\/v1\/codes/);
+    assert.equal(JSON.stringify(doc).toLowerCase().includes("raw ip"), false);
   });
 });
 

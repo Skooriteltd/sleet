@@ -2,11 +2,13 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Button, Field, Input, Pill, Select, Textarea } from "@/components/ui";
+import { ApiGuide } from "@/components/studio/api-guide";
 import { RedirectToSignIn } from "@/lib/auth/gates";
 import { chooseHost, claimHost, clearHost, dropGrant, dropKey, eraseStudio, fetchGrants, fetchKeys, fetchReadiness, fetchSettings, issueKey, publishHost, retireHost, saveGrant, updateSettings, verifyHost } from "@/lib/sleet/fns";
 import { studioPress } from "@/lib/sleet/hosts";
 import { challengeName, openLine, txtLine } from "@/lib/sleet/domain";
-import { API_CATALOG, SCOPES, closeSnippet, type Scope } from "@/lib/sleet/model";
+import { publicPath, SCOPES, closeSnippet, type Scope } from "@/lib/sleet/model";
+import type { ApiIndex } from "@/lib/sleet/index-doc";
 
 function People() {
   const queryClient = useQueryClient();
@@ -108,6 +110,14 @@ function DevelopersPage() {
   const [catalog, setCatalog] = useState("");
   const [catalogError, setCatalogError] = useState("");
   const [erasing, setErasing] = useState(false);
+  const guide = useQuery({
+    queryKey: ["api-index"],
+    queryFn: async () => {
+      const res = await fetch(publicPath("/api/v1"));
+      if (!res.ok) throw new Error("The guide did not load.");
+      return (await res.json()) as ApiIndex;
+    },
+  });
 
   async function onErase() {
     if (!window.confirm("Erase every symbol, scan, key, and webhook in this studio? This cannot be undone.")) return;
@@ -188,7 +198,7 @@ function DevelopersPage() {
       payload = body;
     }
     if (method === "POST" && idempotencyKey.trim()) headers["idempotency-key"] = idempotencyKey.trim();
-    const res = await fetch(path.startsWith("/") ? path : `/${path}`, { method, headers, body: payload });
+    const res = await fetch(publicPath(path.startsWith("/") ? path : `/${path}`), { method, headers, body: payload });
     const text = await res.text();
     const retry = res.headers.get("retry-after");
     setResponse(`${res.status}${retry ? `\nretry-after: ${retry}` : ""}\n${text}`);
@@ -382,44 +392,8 @@ function DevelopersPage() {
         </ul>
       </section>
       <section className="space-y-3">
-        <h2 className="font-display text-2xl">Close a scan</h2>
-        <p className="max-w-2xl text-sm text-ink-soft">
-          A redirect adds <span className="font-mono">sleet_scan</span>. The destination page posts that token once, as a review, a signup, or an add to cart. No key is required. The IP address is not part of the call.
-        </p>
-        {closeOrigin ? (
-          <pre className="overflow-x-auto rounded-md bg-ink p-4 font-mono text-xs text-paper">{closeSnippet(closeOrigin, "add_to_cart")}</pre>
-        ) : (
-          <p className="text-sm text-muted">The snippet uses this site until a host is verified.</p>
-        )}
-      </section>
-      <section>
-        <h2 className="font-display text-2xl">Reference</h2>
-        <div className="mt-3 overflow-x-auto border border-line">
-          <table className="w-full text-left text-sm">
-            <thead className="bg-paper-2 text-muted">
-              <tr>
-                <th className="px-3 py-3 font-medium">Method</th>
-                <th className="px-3 py-3 font-medium">Path</th>
-                <th className="px-3 py-3 font-medium">Scope</th>
-                <th className="px-3 py-3 font-medium">What it does</th>
-              </tr>
-            </thead>
-            <tbody>
-              {API_CATALOG.map((row) => (
-                <tr key={row.method + row.path} className="border-t border-line">
-                  <td className="px-3 py-3 font-mono text-xs">{row.method}</td>
-                  <td className="px-3 py-3 font-mono text-xs break-all">{row.path}</td>
-                  <td className="px-3 py-3">{row.scope}</td>
-                  <td className="px-3 py-3 text-ink-soft">{row.summary}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
-      <section className="space-y-3">
         <h2 className="font-display text-2xl">Try a request</h2>
-        <p className="text-sm text-muted">Runs against this studio with the key you paste. The secret stays in this browser until you leave.</p>
+        <p className="text-sm text-muted">Runs against this studio with the key you just issued. The secret stays in this browser until you leave.</p>
         <Field label="Bearer key">
           <Input type="password" value={tryKey} onChange={(e) => setTryKey(e.target.value)} placeholder="slt_live_…" />
         </Field>
@@ -438,6 +412,20 @@ function DevelopersPage() {
         {method !== "GET" ? <Textarea value={body} onChange={(e) => setBody(e.target.value)} className="font-mono" /> : null}
         {response ? <pre className="overflow-x-auto rounded-md bg-ink p-4 font-mono text-xs text-paper">{response}</pre> : null}
       </section>
+      <section className="space-y-3">
+        <h2 className="font-display text-2xl">Close a scan</h2>
+        <p className="max-w-2xl text-sm text-ink-soft">
+          A redirect adds <span className="font-mono">sleet_scan</span>. The destination page posts that token once, as a review, a signup, or an add to cart. No key is required. The network address is not part of the call.
+        </p>
+        {closeOrigin ? (
+          <pre className="overflow-x-auto rounded-md bg-ink p-4 font-mono text-xs text-paper">{closeSnippet(closeOrigin, "add_to_cart")}</pre>
+        ) : (
+          <p className="text-sm text-muted">The snippet uses this site until a host is verified.</p>
+        )}
+      </section>
+      {guide.data ? <ApiGuide doc={guide.data} /> : null}
+      {guide.isError ? <p className="text-sm text-danger">The guide did not load. GET /api/v1 still serves the same document.</p> : null}
+      {guide.isLoading ? <p className="text-sm text-muted">Loading the guide…</p> : null}
       <section className="space-y-3 border border-line bg-surface p-4">
         <h2 className="font-display text-2xl">Erase studio data</h2>
         <p className="max-w-xl text-sm text-ink-soft">Deletes symbols, scans, keys, webhooks, and placements for this account. The sign-in itself stays.</p>

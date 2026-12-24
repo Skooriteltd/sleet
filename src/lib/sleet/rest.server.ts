@@ -37,7 +37,7 @@ import {
 import { emitEvent, testWebhook } from "./hooks.server";
 import { scanTokenOk } from "./scan-token";
 import { sanitizeRules } from "./market";
-import { API_CATALOG, emptyPayload, hasScope, isKind, nativeContent, normalizePayload, sanitizeDesign, sha256, symbolPath, type CodeInput, type CodeRow, type CodeStatus, type Kind, type Scope } from "./model";
+import { emptyPayload, hasScope, isKind, nativeContent, normalizePayload, sanitizeDesign, sha256, symbolPath, type CodeInput, type CodeRow, type CodeStatus, type Kind, type Scope } from "./model";
 import { clampLimit } from "./page";
 import { pressDownload } from "./print";
 import { studioPress } from "./hosts";
@@ -46,8 +46,19 @@ import { type CampaignInput } from "./campaign";
 import { renderQrPng } from "./qr-png.server";
 import { renderQrPdf } from "./qr-pdf";
 import { renderQrSvg } from "./qr-svg";
-import { idempotencyDecision, idempotencyKeyIssue, ledgerLine, retentionDays } from "./runtime";
-import { trustedClientIp } from "./client-ip";
+import { idempotencyDecision, idempotencyKeyIssue } from "./runtime";
+import { publicIndex } from "./index-doc";
+import { trustedClientIp, trustedRequestHost } from "./client-ip";
+
+function publicOrigin(request: Request): string {
+  const url = new URL(request.url);
+  const trust = { vercel: process.env.VERCEL === "1", trustProxy: process.env.SLEET_TRUST_PROXY === "1" };
+  const host = trustedRequestHost(url.host, request.headers, trust);
+  if (!host) return "";
+  const forwarded = trust.vercel || trust.trustProxy ? request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase() : "";
+  const proto = forwarded === "http" || forwarded === "https" ? forwarded : url.protocol === "http:" ? "http" : "https";
+  return `${proto}://${host}`;
+}
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -334,26 +345,7 @@ async function route(request: Request): Promise<Response> {
   if (request.method === "GET" && seg.length === 0) {
     const limited = await limitAnonymous(request);
     if (limited) return limited;
-    return json({
-      name: "Sleet",
-      version: "v1",
-      auth: "Authorization: Bearer slt_live_…",
-      notes: [
-        "Keys are scoped. codes:write includes read. analytics:detail includes summary. A key is limited to 60 requests a minute.",
-        "Send Idempotency-Key on POST creates. The same key and body replay for 24 hours. A different body is 409. A create that never finished can be retried with the same key and body after 60 seconds.",
-        ledgerLine(retentionDays()) + " Counters on a symbol are lifetime totals. Windowed reports read the rows, so aged visits leave the report and stay in the counter.",
-        "No raw IP is stored. A unique user is one device and network on that code, not a named person. The same device the next day is not counted again.",
-        "A city and region are stored only when the edge sends them. A language tag is not a location. Neither the raw address nor a point is stored.",
-        "Tracked symbols encode https://{sleet-host}/r/{slug}. A verified custom hostname replaces that name. A GS1-shaped link encodes /01/{gtin} with optional /10/{lot} and /21/{serial}. Supported link types are product page, instructions, certification, and passport.",
-        "Send Accept: application/linkset+json on a GS1 path to read typed links. That request is not a scan. A press file needs a quiet zone of 4 modules.",
-        "A fence is a courtesy check. The phone reports the point, the point can be forged, and it is not stored.",
-        "Market routing uses Accept-Language, then a country from the edge when one is present.",
-        "GET /api/v1/analytics, /codes/{id}/analytics, and /campaigns/{id}/analytics take preset=7|30|90, or from and to as YYYY-MM-DD. The API default is 14 days. scans_7d is always the last seven days.",
-        "A redirect carries sleet_scan, which the destination site can see. POST /api/v1/scans/{id}/outcome with that token to close the visit.",
-        "Webhook deliveries send x-sleet-timestamp (unix seconds) and x-sleet-signature as sha256=HMAC over timestamp + '.' + raw body. Receivers should reject timestamps older than five minutes.",
-      ],
-      endpoints: API_CATALOG,
-    });
+    return json(publicIndex(process.env, publicOrigin(request)));
   }
 
   const header = request.headers.get("authorization") ?? "";
