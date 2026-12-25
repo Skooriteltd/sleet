@@ -1,5 +1,5 @@
 {
   "installCommand": "npm install --omit=dev --no-audit --no-fund",
-  "crons": [{ "path": "/api/cron/webhooks", "schedule": "*/5 * * * *" }]
+  "crons": [{ "path": "/api/cron/webhooks", "schedule": "5 0 * * *" }]
 }
 
