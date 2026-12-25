@@ -421,9 +421,9 @@ The brand is symbol management and intelligence for vertical markets: the regist
 
 Intelligence is the bar for the next build, before the vertical tickets. A workspace, a campaign, and a symbol must show performance, the trend, the place, and engagement on one reading. Every scan must say when, where, and how, in the studio, the file, and the API. A daily email and a weekly email must carry that same reading, and the weekly one goes out on the weekday the owner chooses. Every symbol must be able to wear the workspace brand.
 
-Already in the product, and not a reason to close the tickets below: QR symbols (link, video, social, place, smart route, offer, contact, event, Wi-Fi, text, phone, SMS, email, GS1-shaped path), lifecycle (pause, schedule, cap, expire, archive, campaign window), one scheduled destination, device and market routing, scan totals, a daily chart, hour, device mix, city list, medium, campaign reports, a one-line scan sentence on the studio screens, an optional weekly mail of seven-day counts that always goes on Monday, scoped API keys, idempotent creates, signed webhooks. Each symbol can set colors, module shape, eyes, frame, banner text, and a center mark. The public maker can set the same except the mark. A unique is one device and network on that symbol, not a named customer. A city is kept only when the network sends one. There is no map pin. A fence is stored and is not enforced. Sleet is not a certified GS1 resolver (SLEET-404).
+Already in the product, and not a reason to close the tickets below: QR marks of these payloads (link, video, social, place, smart route, offer, contact, event, Wi-Fi, text, phone, SMS, email, GS1-shaped path), lifecycle (pause, schedule, cap, expire, archive, campaign window), one scheduled destination, device and market routing, scan totals, a daily chart, hour, device mix, city list, medium, campaign reports, a one-line scan sentence on the studio screens, a daily brief and a weekly brief on the weekday the owner chooses, a workspace brand that new symbols start from, scoped API keys, idempotent creates, signed webhooks. Each QR can set colors, module shape, eyes, frame, banner text, and a center mark. The public maker can set the same except the mark. A unique is one device and network on that symbol, not a named customer. A city is kept only when the network sends one. There is no map pin. A fence is stored and is not enforced. Sleet is not a certified GS1 resolver (SLEET-404). The mark is QR only. A barcode is SLEET-819. Data Matrix is SLEET-801.
 
-Build 801 through 814. 815, 816, 817, and 818 are done in this tree. 805, 806, and 808 use the reading from 815. They do not invent a second dashboard.
+Build 801 through 814. 819 is the barcode mark and can be built with 801. Neither ticket adds a payload. 815, 816, 817, and 818 are done in this tree. 805, 806, and 808 use the reading from 815. They do not invent a second dashboard.
 
 An open ticket is not done until its **Done when** and its **QA** both hold. Pain is the reason. Now is this tree. Do not widen a ticket while building it. A viewer can read and cannot write. An editor can write unless the ticket says owner only. A pause, an archive, and a cap still take effect immediately. No ticket stores a raw IP, a fingerprint in a file the customer downloads, or a handset coordinate.
 
@@ -432,11 +432,11 @@ An open ticket is not done until its **Done when** and its **QA** both hold. Pai
 
 **Pain.** Food, pharma, and industrial packs are often specified as GS1 Data Matrix. A converter who can only hand over a QR code is not the system on that line, so the brand keeps a second tool for the pack mark.
 
-**Now.** QR only. No Data Matrix and no 1D retail barcode.
+**Now.** The only mark is a QR code. There is no Data Matrix.
 
-**Done when.** A tracked symbol downloads as a Data Matrix of the same path the QR already encodes, as SVG and as PNG. The QR files are unchanged. A quiet zone under the Data Matrix minimum is marked not for print and is still downloadable for a preview. 1D stays out.
+**Done when.** A tracked symbol can be downloaded as a Data Matrix of the same path the QR encodes, as SVG and as PNG. Choosing Data Matrix does not change the slug, the destination, or the scan record. The QR file of that symbol still decodes to the same path. A quiet zone under the Data Matrix minimum is marked not for print and is still downloadable for a preview. A linear barcode is SLEET-819, not this ticket.
 
-**QA.** An in-repo decode of the PNG returns that same path. A below-minimum quiet zone is labeled not for print. A QR PNG of the same symbol still decodes to the same path.
+**QA.** An in-repo decode of the Data Matrix PNG returns that same path. A below-minimum quiet zone is labeled not for print. A QR PNG of the same symbol still decodes to the same path.
 
 ### SLEET-802 · Who changed the destination
 **Status:** Open
@@ -633,6 +633,17 @@ An open ticket is not done until its **Done when** and its **QA** both hold. Pai
 
 **QA.** A new symbol uses the stored colors before anyone opens the brand step. An archived symbol is unchanged after apply. A low-contrast brand is refused and existing files stay as they were. The signed-out maker still uses the default colors.
 
+### SLEET-819 · A barcode is a symbol, not a side file
+**Status:** Open
+
+**Pain.** A warehouse, a lab, and a factory line read linear barcodes with the guns they already own. A QR code is a second mark, a second printer setting, and often a second vendor. The brand then has a tracked QR in Sleet and a dumb barcode in a label tool, and the two drift. The scan record never sees the gun.
+
+**Now.** Every symbol is a QR code. There is no barcode mark. EAN-13 and UPC-A are not in the product. They stay out: a till reads them as a price code and does not open a destination, so they cannot be a Sleet scan.
+
+**Done when.** A symbol has one mark, `qr` or `code128`, stored on the row and defaulting to `qr`. Code 128 encodes the same string the QR encodes: the tracked path, or the static payload when the symbol is not tracked. The studio and the public maker choose the mark. The API accepts `mark` on create and update. Changing the mark does not change the slug, the destination, the campaign, or the scan rows. PNG and SVG both download. Bars use the foreground color and gaps use the background. The contrast rule still applies. Eyes, module shape, a center logo, and the QR frame are QR-only and are not drawn on a barcode. The quiet zone is ten modules on each side. Under that, the file is labeled not for print and still downloads. An existing symbol stays a QR code until someone changes the mark.
+
+**QA.** An in-repo decode of a Code 128 PNG returns the same string as the QR PNG of that symbol. A low-contrast pair is refused. A symbol created before this column exists still downloads as a QR code. A tracked barcode and a tracked QR of the same symbol share one scan record.
+
 ## Out of scope
 
 - Webhook secrets are already encrypted at rest. Do not store a second copy in the clear.
@@ -666,3 +677,4 @@ An open ticket is not done until its **Done when** and its **QA** both hold. Pai
 | SLEET-812 | First official API client |
 | SLEET-813 | Workspace name and mark on the scan page |
 | SLEET-814 | More than one workspace for one operator |
+| SLEET-819 | Code 128 as a mark of the same symbol |
