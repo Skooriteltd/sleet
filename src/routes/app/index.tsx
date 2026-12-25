@@ -1,12 +1,11 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { formatDistanceToNow } from "date-fns";
-import { CountryList, ExportScans, HourStrip, MediumTable, PlaceList, WindowBar, windowLabel } from "@/components/studio/report";
-import { ScanChart } from "@/components/studio/chart";
-import { Button, Pill } from "@/components/ui";
+import { CountryList, ExportScans, MediumTable, ScanLine, WindowBar, windowLabel } from "@/components/studio/report";
+import { ReadingBoard } from "@/components/studio/reading";
+import { Button, Field, Input, Select } from "@/components/ui";
 import { RedirectToSignIn } from "@/lib/auth/gates";
-import { fetchOverview, fetchPublicConfig, loadSample } from "@/lib/sleet/fns";
-import { isKind, symbolPath } from "@/lib/sleet/model";
+import { fetchOverview, fetchPublicConfig, fetchSettings, loadSample, saveSummaryMail, saveWorkspaceBrand } from "@/lib/sleet/fns";
+import { colorsContrast, defaultDesign, isKind, symbolPath, type Design } from "@/lib/sleet/model";
 import { reportWindow } from "@/lib/sleet/window";
 import { useState } from "react";
 
@@ -21,6 +20,7 @@ function OverviewPage() {
     placeholderData: keepPreviousData,
   });
   const config = useQuery({ queryKey: ["public-config"], queryFn: () => fetchPublicConfig() });
+  const settings = useQuery({ queryKey: ["settings"], queryFn: () => fetchSettings() });
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   if (query.isLoading) return <p className="text-sm text-muted">Loading the ledger…</p>;
@@ -28,9 +28,7 @@ function OverviewPage() {
   const data = query.data;
   if (!data) return null;
 
-  const yieldLabel = data.offlineYield == null ? "—" : `${Math.round(data.offlineYield * 1000) / 10}%`;
   const empty = data.totalCodes === 0;
-  const deviceMax = Math.max(1, ...data.devices.map((row) => row.count));
   const closed = closedLine(data.closed);
 
   async function onSample() {
@@ -51,9 +49,9 @@ function OverviewPage() {
     <div className="space-y-8">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p className="font-mono text-xs tracking-widest text-signal">LEDGER</p>
+          <p className="font-mono text-xs tracking-widest text-signal">INTELLIGENCE</p>
           <h1 className="mt-2 font-display text-4xl">{windowLabel(span)}</h1>
-          <p className="mt-2 text-sm text-ink-soft">Yield is unique scans divided by pieces put out, for the whole run. A homepage destination is the weak kind.</p>
+          <p className="mt-2 max-w-xl text-sm text-ink-soft">Performance is the count. The trend is when. Location is the place the network sent. Engagement is a visit that was closed, and the device that opened it.</p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <WindowBar span={span} onChange={setSpan} />
@@ -63,6 +61,16 @@ function OverviewPage() {
           </Link>
         </div>
       </div>
+
+      {settings.data?.role === "owner" ? (
+        <StudioDesk
+          daily={settings.data.digestDaily === "on"}
+          weekly={settings.data.digest === "weekly"}
+          weekday={settings.data.digestWeekday}
+          mail={Boolean(config.data?.mail)}
+          brand={settings.data.brand}
+        />
+      ) : null}
 
       {empty ? (
         <section className="border border-dashed border-line bg-surface p-6 md:p-8">
@@ -84,19 +92,30 @@ function OverviewPage() {
         </section>
       ) : null}
 
-      <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Stat label="Scans" value={String(data.scans)} hint={compare(data.scans, data.scansPrev, data.window.days)} />
-        <Stat label="Unique users" value={String(data.unique)} hint="One device and network. Not a named person." />
-        <Stat label="Live symbols" value={String(data.activeCodes)} hint={`${data.totalCodes} in the workspace`} />
-        <Stat label="Offline yield" value={yieldLabel} hint={data.distributed ? `${data.distributed} pieces distributed` : "Log a drop to measure"} />
-      </dl>
+      <ReadingBoard
+        scans={data.scans}
+        unique={data.unique}
+        closed={data.closed}
+        distributed={data.distributed}
+        series={data.series}
+        hours={data.hours}
+        places={data.places}
+        unplaced={data.unplaced}
+        devices={data.devices}
+      />
 
       <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Health label="Closed" value={closed.total} detail={closed.detail} />
         <Health label="Paused" value={data.pausedCodes} detail="Held until you resume them" />
         <Health label="Password gates" value={data.gatedCodes} detail="Denied scans do not burn the cap" />
         <Health label="Expiring this week" value={data.expiringSoon} detail="Reprint or extend before they go dark" />
+        <Health label="Closed, all kinds" value={closed.total} detail={closed.detail} />
       </ul>
+
+      <section className="border border-line bg-surface p-4 md:p-6">
+        <h2 className="font-medium">Country</h2>
+        <p className="mt-1 mb-3 text-xs text-muted">From the edge header only. A language tag is not a country.</p>
+        <CountryList rows={data.countries} total={data.scans} />
+      </section>
 
       <section className="border border-line bg-surface">
         <div className="flex items-center justify-between border-b border-line px-4 py-3">
@@ -124,42 +143,6 @@ function OverviewPage() {
         </table>
         </div>
       </section>
-
-      <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1.6fr)_minmax(16rem,1fr)]">
-        <section className="border border-line bg-surface p-4 md:p-6">
-          <div className="mb-2 flex items-end justify-between gap-3">
-            <div>
-              <h2 className="font-medium">Scan volume</h2>
-              <p className="text-xs text-muted">Filled is every open, including visits whose rows were deleted. The line is distinct devices still on file.</p>
-            </div>
-          </div>
-          <ScanChart data={data.series} />
-          <HourStrip rows={data.hours} />
-        </section>
-        <section className="border border-line bg-surface p-4 md:p-6">
-          <h2 className="font-medium">Devices</h2>
-          <ul className="mt-4 space-y-3">
-            {data.devices.length === 0 ? <li className="text-sm text-muted">No device mix yet.</li> : null}
-            {data.devices.map((row) => (
-              <li key={row.device}>
-                <div className="mb-1 flex items-baseline justify-between text-sm">
-                  <span className="capitalize">{row.device || "Unknown"}</span>
-                  <span className="font-mono tabular-nums text-muted">{row.count}</span>
-                </div>
-                <div className="h-2 rounded-full bg-paper-2">
-                  <div className="h-2 rounded-full bg-signal" style={{ width: `${Math.round((row.count / deviceMax) * 100)}%` }} />
-                </div>
-              </li>
-            ))}
-          </ul>
-          <h3 className="mt-6 font-medium">Place</h3>
-          <p className="mt-1 mb-3 text-xs text-muted">City when the network sends one. No map pin.</p>
-          <PlaceList rows={data.places} unplaced={data.unplaced} />
-          <h3 className="mt-6 font-medium">Country</h3>
-          <p className="mt-1 mb-3 text-xs text-muted">From the edge header only. A language tag is not a country.</p>
-          <CountryList rows={data.countries} total={data.scans} />
-        </section>
-      </div>
 
       <section className="border border-line bg-surface">
         <div className="border-b border-line px-4 py-3">
@@ -214,38 +197,15 @@ function OverviewPage() {
 
       <section className="border border-line bg-surface">
         <div className="border-b border-line px-4 py-3">
-          <h2 className="font-medium">Latest scans</h2>
+          <h2 className="font-medium">Engagement</h2>
+          <p className="text-xs text-muted">Each line is one visit: when, where, and how. A first visit is one device and network, not a named person.</p>
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead className="text-muted">
-              <tr>
-                <th className="px-4 py-3 font-medium">When</th>
-                <th className="px-3 py-3 font-medium">Symbol</th>
-                <th className="hidden px-3 py-3 font-medium md:table-cell">Device</th>
-                <th className="px-3 py-3 font-medium">Outcome</th>
-                <th className="hidden px-4 py-3 font-medium sm:table-cell">Visit</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.recent.length === 0 ? (
-                <tr><td className="px-4 py-4 text-muted" colSpan={5}>Scans appear here the moment a short link is opened.</td></tr>
-              ) : null}
-              {data.recent.map((row) => (
-                <tr key={row.id} className="border-t border-line">
-                  <td className="px-4 py-3 font-mono text-xs text-muted">{ago(row.scannedAt)}</td>
-                  <td className="px-3 py-3">
-                    <span className="font-medium">{row.codeName}</span>
-                    <span className="mt-0.5 block truncate font-mono text-xs text-muted">{printedPath(row)}</span>
-                  </td>
-                  <td className="hidden px-3 py-3 text-ink-soft md:table-cell">{row.device} · {row.os} · {row.browser}</td>
-                  <td className="px-3 py-3"><Pill tone={row.outcome === "redirect" || row.outcome === "view" ? "signal" : "copper"}>{row.outcome}</Pill></td>
-                  <td className="hidden px-4 py-3 text-muted sm:table-cell">{row.isUnique ? "First" : "Repeat"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <ul>
+          {data.recent.length === 0 ? <li className="px-4 py-4 text-sm text-muted">Scans appear here the moment a short link is opened.</li> : null}
+          {data.recent.map((row) => (
+            <ScanLine key={row.id} title={row.codeName} scan={row} />
+          ))}
+        </ul>
       </section>
     </div>
   );
@@ -263,23 +223,6 @@ function closedLine(rows: { kind: string; count: number }[]) {
     total,
     detail: total ? `${count("review")} reviews · ${count("signup")} signups · ${count("add_to_cart")} carts` : "The destination page posts sleet_scan",
   };
-}
-
-function compare(current: number, previous: number, days: number) {
-  if (previous === 0) return current > 0 ? `No scans in the prior ${days} days` : "Quiet in both periods";
-  const pct = Math.round(((current - previous) / previous) * 100);
-  const sign = pct > 0 ? "+" : "";
-  return `${sign}${pct}% versus the prior ${days} days`;
-}
-
-function Stat({ label, value, hint }: { label: string; value: string; hint?: string }) {
-  return (
-    <div className="border border-line bg-surface p-4">
-      <dt className="text-sm text-muted">{label}</dt>
-      <dd className="mt-2 font-display text-4xl tabular-nums">{value}</dd>
-      {hint ? <p className="mt-1 text-xs text-muted">{hint}</p> : null}
-    </div>
-  );
 }
 
 function Health({ label, value, detail }: { label: string; value: number; detail: string }) {
@@ -315,10 +258,86 @@ function Step({
   );
 }
 
-function ago(iso: string) {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  return formatDistanceToNow(d, { addSuffix: true });
+const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
+function StudioDesk({
+  daily,
+  weekly,
+  weekday,
+  mail,
+  brand,
+}: {
+  daily: boolean;
+  weekly: boolean;
+  weekday: number;
+  mail: boolean;
+  brand: Design | null;
+}) {
+  const queryClient = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  const [ink, setInk] = useState<Design>(() => brand ?? defaultDesign());
+
+  function saveMail(next: { daily: boolean; weekly: boolean; weekday: number }) {
+    setBusy(true);
+    void saveSummaryMail({ data: next })
+      .then(() => queryClient.invalidateQueries({ queryKey: ["settings"] }))
+      .finally(() => setBusy(false));
+  }
+
+  function saveInk(apply: boolean) {
+    if (!colorsContrast(ink.fg, ink.bg) || !colorsContrast(ink.eye, ink.bg)) {
+      setNote("Those colors are too close.");
+      return;
+    }
+    setBusy(true);
+    setNote("");
+    void saveWorkspaceBrand({ data: { design: ink, apply } })
+      .then((result) => {
+        if (result && "error" in result && result.error) setNote(result.error);
+        else setNote(apply && result && "updated" in result ? `Applied to ${result.updated} symbols.` : "Brand saved. New symbols start here.");
+        return queryClient.invalidateQueries({ queryKey: ["settings"] });
+      })
+      .finally(() => setBusy(false));
+  }
+
+  return (
+    <section className="grid gap-6 border border-line bg-surface p-4 md:grid-cols-2 md:p-6">
+      <div className="space-y-3">
+        <h2 className="font-medium">Briefs</h2>
+        <p className="text-xs text-muted">
+          {mail ? "To the owner only. A day is the previous UTC day. A week ends on the day you choose." : "Mail is not configured, so a brief cannot be sent."}
+        </p>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" className="h-4 w-4" checked={daily} disabled={!mail || busy} onChange={(event) => saveMail({ daily: event.target.checked, weekly, weekday })} />
+          Daily brief
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" className="h-4 w-4" checked={weekly} disabled={!mail || busy} onChange={(event) => saveMail({ daily, weekly: event.target.checked, weekday })} />
+          Weekly brief
+        </label>
+        <Field label="Weekly send day">
+          <Select value={String(weekday)} disabled={!mail || busy} onChange={(event) => saveMail({ daily, weekly, weekday: Number(event.target.value) })}>
+            {DAYS.map((label, index) => <option key={label} value={String(index + 1)}>{label}</option>)}
+          </Select>
+        </Field>
+      </div>
+      <div className="space-y-3">
+        <h2 className="font-medium">Brand</h2>
+        <p className="text-xs text-muted">New symbols start from this. Existing symbols change only when you apply it. Archived symbols stay as they are.</p>
+        <div className="grid grid-cols-3 gap-3">
+          <Field label="Modules"><Input type="color" value={ink.fg} onChange={(event) => setInk({ ...ink, fg: event.target.value })} /></Field>
+          <Field label="Eyes"><Input type="color" value={ink.eye} onChange={(event) => setInk({ ...ink, eye: event.target.value })} /></Field>
+          <Field label="Ground"><Input type="color" value={ink.bg} onChange={(event) => setInk({ ...ink, bg: event.target.value })} /></Field>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button tone="ink" disabled={busy} onClick={() => saveInk(false)}>Save brand</Button>
+          <Button tone="ghost" disabled={busy} onClick={() => saveInk(true)}>Apply to symbols</Button>
+        </div>
+        {note ? <p className="text-sm text-ink-soft">{note}</p> : null}
+      </div>
+    </section>
+  );
 }
 
 function Fail({ error }: { error: unknown }) {

@@ -34,6 +34,7 @@ import {
   type TouchInput,
   type CampaignRow,
 } from "./data.server";
+import { scanStory } from "./brief";
 import { emitEvent, testWebhook } from "./hooks.server";
 import { scanTokenOk } from "./scan-token";
 import { sanitizeRules } from "./market";
@@ -518,7 +519,10 @@ async function route(request: Request): Promise<Response> {
         limit: clampLimit(url.searchParams.get("limit"), 40),
         cursor: url.searchParams.get("cursor"),
       });
-      return json({ data: page.scans, next_cursor: page.nextCursor });
+      return json({
+        data: page.scans.map((scan) => ({ ...scan, story: scanStory(scan).line })),
+        next_cursor: page.nextCursor,
+      });
     }
     if (!tail && method === "GET") {
       const denied = await need("codes:read");

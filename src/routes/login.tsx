@@ -139,8 +139,8 @@ function Login() {
       <section className="bg-ink px-6 py-6 text-paper md:flex md:flex-col md:justify-between md:px-10 md:py-8">
         <Wordmark tone="paper" />
         <div className="mt-8 hidden md:block">
-          <h1 className="font-display text-5xl leading-tight">A studio for symbols that leave the building.</h1>
-          <p className="mt-4 max-w-md text-paper/75">Sign in to mint codes, read the scan ledger, and issue keys with the exact scope a partner should have.</p>
+          <h1 className="font-display text-5xl leading-tight">The registry for symbols that leave the building.</h1>
+          <p className="mt-4 max-w-md text-paper/75">Sign in to manage the symbol, change where it resolves, and read what the placement did.</p>
         </div>
         <p className="mt-10 hidden font-mono text-xs text-paper/50 md:block">Google, X, or email</p>
       </section>

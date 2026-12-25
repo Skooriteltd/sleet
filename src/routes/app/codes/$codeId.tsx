@@ -1,11 +1,10 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { formatDistanceToNow } from "date-fns";
 import { useEffect, useState } from "react";
-import { ScanChart } from "@/components/studio/chart";
 import { Composer } from "@/components/studio/composer";
 import { QrSheet } from "@/components/studio/qr-sheet";
-import { CountryList, ExportScans, HourStrip, PlaceList, RuleSplit, WindowBar, windowLabel } from "@/components/studio/report";
+import { ReadingBoard } from "@/components/studio/reading";
+import { CountryList, ExportScans, RuleSplit, ScanLine, WindowBar, windowLabel } from "@/components/studio/report";
 import { ShareReport } from "@/components/studio/share-report";
 import { CloseCheck } from "@/components/studio/close-check";
 import { PrinterPacket } from "@/components/studio/printer-packet";
@@ -15,7 +14,6 @@ import { RedirectToSignIn } from "@/lib/auth/gates";
 import { changeStatus, fetchCode, fetchScans, fetchSettings, removeCode } from "@/lib/sleet/fns";
 import { KIND_LABEL, nativeContent, symbolPath } from "@/lib/sleet/model";
 import { marketRuleLabel, packetImages, printMark, printSheet, ruleLines } from "@/lib/sleet/print";
-import { countryName, routeLabel } from "@/lib/sleet/report";
 import { studioPress } from "@/lib/sleet/hosts";
 import { reportWindow } from "@/lib/sleet/window";
 
@@ -222,17 +220,17 @@ function CodePage() {
             <ExportScans span={span} codeId={code.id} />
           </div>
         </div>
-        <div className="mb-3 flex flex-wrap gap-2">
-          {stats.closed.length === 0 ? <span className="text-xs text-muted">No closed visits in this window.</span> : null}
-          {stats.closed.map((row) => (
-            <span key={row.kind} className="rounded-full bg-signal-soft px-3 py-1 text-sm tabular-nums text-signal">{closedLabel(row.kind)} {row.count}</span>
-          ))}
-          {stats.outcomes.map((row) => (
-            <span key={row.outcome} className="rounded-full bg-paper-2 px-3 py-1 text-sm tabular-nums">{row.outcome} {row.count}</span>
-          ))}
-        </div>
-        <ScanChart data={stats.series} />
-        <HourStrip rows={stats.hours} />
+        <ReadingBoard
+          scans={stats.totals.scans}
+          unique={stats.totals.unique}
+          closed={stats.closed}
+          distributed={stats.distributed}
+          series={stats.series}
+          hours={stats.hours}
+          places={stats.places}
+          unplaced={stats.unplaced}
+          devices={stats.devices}
+        />
       </section>
 
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.4fr)_minmax(16rem,0.8fr)]">
@@ -244,10 +242,7 @@ function CodePage() {
           <RuleSplit rows={stats.rules} code={code} />
         </section>
         <section className="border border-line bg-surface p-4 md:p-5">
-          <h2 className="font-medium">Place</h2>
-          <p className="mt-1 mb-4 text-xs text-muted">City when the network sends one. No map pin and no address.</p>
-          <PlaceList rows={stats.places} unplaced={stats.unplaced} />
-          <h2 className="mt-6 font-medium">Country</h2>
+          <h2 className="font-medium">Country</h2>
           <p className="mt-1 mb-4 text-xs text-muted">From the edge header only. A language tag is not a country.</p>
           <CountryList rows={stats.countries} total={stats.totals.scans} />
         </section>
@@ -259,38 +254,15 @@ function CodePage() {
 
       <section className="border border-line bg-surface">
         <div className="border-b border-line px-4 py-3">
-          <h2 className="font-medium">Scans</h2>
-          <p className="text-xs text-muted">{windowLabel(span)}. No fingerprint and no address.</p>
+          <h2 className="font-medium">Each scan</h2>
+          <p className="text-xs text-muted">{windowLabel(span)}. When, where, and how. No fingerprint and no network address.</p>
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead className="text-muted">
-              <tr>
-                <th className="px-4 py-3 font-medium">When</th>
-                <th className="hidden px-3 py-3 font-medium md:table-cell">Device</th>
-                <th className="px-3 py-3 font-medium">Place</th>
-                <th className="hidden px-3 py-3 font-medium lg:table-cell">Landed</th>
-                <th className="px-3 py-3 font-medium">Outcome</th>
-                <th className="hidden px-4 py-3 font-medium sm:table-cell">Visit</th>
-              </tr>
-            </thead>
-            <tbody>
-              {scans.length === 0 ? (
-                <tr><td className="px-4 py-4 text-muted" colSpan={6}>No scans in this window.</td></tr>
-              ) : null}
-              {scans.map((scan) => (
-                <tr key={scan.id} className="border-t border-line">
-                  <td className="px-4 py-3 font-mono text-xs text-muted">{ago(scan.scannedAt)}</td>
-                  <td className="hidden px-3 py-3 md:table-cell">{scan.device} · {scan.os} · {scan.browser}</td>
-                  <td className="px-3 py-3">{[scan.city, scan.country ? countryName(scan.country) : ""].filter(Boolean).join(", ") || "—"}</td>
-                  <td className="hidden px-3 py-3 lg:table-cell">{routeLabel(scan.routeKey) || "—"}</td>
-                  <td className="px-3 py-3">{scan.outcome}</td>
-                  <td className="hidden px-4 py-3 text-muted sm:table-cell">{scan.isUnique ? "First" : "Return"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <ul>
+          {scans.length === 0 ? <li className="px-4 py-4 text-sm text-muted">No scans in this window.</li> : null}
+          {scans.map((scan) => (
+            <ScanLine key={scan.id} scan={scan} />
+          ))}
+        </ul>
         {scanCursor ? (
           <div className="border-t border-line p-3">
             <Button
@@ -326,13 +298,6 @@ function CodePage() {
       </section>
     </div>
   );
-}
-
-function closedLabel(kind: string) {
-  if (kind === "add_to_cart") return "Carts";
-  if (kind === "signup") return "Signups";
-  if (kind === "review") return "Reviews";
-  return kind;
 }
 
 function originOf(value: string) {
@@ -371,10 +336,4 @@ function Rule({
       </dd>
     </div>
   );
-}
-
-function ago(iso: string) {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return formatDistanceToNow(d, { addSuffix: true });
 }

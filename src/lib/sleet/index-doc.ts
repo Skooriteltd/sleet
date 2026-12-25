@@ -40,6 +40,8 @@ export function publicIndex(env: Record<string, string | undefined> = process.en
     name: "Sleet",
     version: "v1",
     base: "/api/v1",
+    about:
+      "Sleet is symbol management and intelligence infrastructure. This API is the registry: create a symbol, change where it resolves after it is printed, and read the scan record.",
     contract: "This response is the contract. The Developers page shows the same fields and does not add any.",
     curl,
     auth: {
@@ -113,8 +115,8 @@ export function publicIndex(env: Record<string, string | undefined> = process.en
     scans: {
       rows: "GET /api/v1/codes/:id/scans",
       scope: "analytics:detail",
-      fields: ["id", "scanned_at", "device", "os", "browser", "is_unique", "outcome", "referrer", "locale", "country", "region", "city", "route_key"],
-      absent: "The raw network address and the visitor hash are not in this response.",
+      fields: ["id", "scanned_at", "device", "os", "browser", "is_unique", "outcome", "referrer", "locale", "country", "region", "city", "route_key", "story"],
+      absent: "The raw network address and the visitor hash are not in this response. story is an English sentence in UTC. The other fields are the source of truth.",
       unique: "is_unique is one device and network on that symbol, not a named person. A return visit is not counted again.",
       retention: ledgerLine(retentionDays(env)),
       analytics: "GET /api/v1/analytics, /api/v1/codes/:id/analytics, and /api/v1/campaigns/:id/analytics. Query preset=7, 30, or 90, or from and to as YYYY-MM-DD. The default window is 14 days. scans_7d is always the last seven days. These are totals, not rows. Scope analytics:read.",

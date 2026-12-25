@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button, Field, Input, Select, Textarea } from "@/components/ui";
-import { colorsContrast, defaultDesign, type Design } from "@/lib/sleet/model";
+import { colorsContrast, defaultDesign, type Design, type EyeStyle, type FrameStyle, type ModuleStyle } from "@/lib/sleet/model";
 import { renderQrSvg } from "@/lib/sleet/qr-svg";
 
 const LEVELS: { id: Design["ecc"]; label: string }[] = [
@@ -17,6 +17,10 @@ export function QuickMaker() {
   const [fgDraft, setFgDraft] = useState("#121714");
   const [bgDraft, setBgDraft] = useState("#f3f4ef");
   const [ecc, setEcc] = useState<Design["ecc"]>("M");
+  const [modules, setModules] = useState<ModuleStyle>("square");
+  const [eyes, setEyes] = useState<EyeStyle>("square");
+  const [frame, setFrame] = useState<FrameStyle>("none");
+  const [label, setLabel] = useState("");
   const [size, setSize] = useState(320);
   const [svg, setSvg] = useState("");
   const [fault, setFault] = useState("");
@@ -43,10 +47,10 @@ export function QuickMaker() {
       bg,
       eye: fg,
       ecc,
-      frame: "none",
-      label: "",
-      modules: "square",
-      eyes: "square",
+      frame,
+      label: frame === "banner" ? label : "",
+      modules,
+      eyes,
       logo: "",
     };
     void renderQrSvg(drawn, design)
@@ -63,7 +67,7 @@ export function QuickMaker() {
     return () => {
       live = false;
     };
-  }, [drawn, fg, bg, ecc]);
+  }, [drawn, fg, bg, ecc, modules, eyes, frame, label]);
 
   const status = !value
     ? "Waiting for a URL or some text."
@@ -132,6 +136,33 @@ export function QuickMaker() {
             className="h-11 w-full accent-signal"
           />
         </Field>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Body">
+            <Select value={modules} onChange={(event) => setModules(event.target.value as ModuleStyle)}>
+              <option value="square">Square</option>
+              <option value="rounded">Rounded</option>
+              <option value="dot">Dots</option>
+              <option value="diamond">Diamond</option>
+            </Select>
+          </Field>
+          <Field label="Eyes">
+            <Select value={eyes} onChange={(event) => setEyes(event.target.value as EyeStyle)}>
+              <option value="square">Square</option>
+              <option value="rounded">Rounded</option>
+              <option value="circle">Circle</option>
+            </Select>
+          </Field>
+          <Field label="Frame">
+            <Select value={frame} onChange={(event) => setFrame(event.target.value as FrameStyle)}>
+              <option value="none">None</option>
+              <option value="banner">Banner</option>
+              <option value="plate">Plate</option>
+            </Select>
+          </Field>
+          <Field label="Banner text">
+            <Input value={label} disabled={frame !== "banner"} maxLength={24} onChange={(event) => setLabel(event.target.value)} />
+          </Field>
+        </div>
         <Field label="Error correction" hint="Higher levels survive damage and distance, and hold less text.">
           <Select value={ecc} onChange={(event) => setEcc(event.target.value as Design["ecc"])}>
             {LEVELS.map((level) => (

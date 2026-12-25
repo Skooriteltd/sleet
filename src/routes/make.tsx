@@ -16,10 +16,10 @@ function MakePage() {
         </Link>
       </header>
       <main className="mx-auto max-w-5xl px-5 pt-4 pb-16 md:px-10 md:pt-8">
-        <p className="font-mono text-xs tracking-widest text-signal">QUICK SYMBOL</p>
+        <p className="font-mono text-xs tracking-widest text-signal">SYMBOL</p>
         <h1 className="mt-3 font-display text-4xl text-ink md:text-5xl">A symbol while you type.</h1>
         <p className="mt-3 max-w-xl text-ink-soft">
-          Paste a URL or any text. The preview updates immediately. Nothing here is saved or tracked.
+          Paste a URL or any text. The preview updates immediately. Nothing here is saved. The studio is where a symbol joins the registry.
         </p>
         <div className="mt-8">
           <QuickMaker />

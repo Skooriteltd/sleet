@@ -31,6 +31,7 @@ export function ApiGuide({ doc }: { doc: ApiIndex }) {
     <div className="space-y-8">
       <section className="space-y-3">
         <h2 className="font-display text-2xl">First call</h2>
+        <p className="max-w-2xl text-sm text-ink-soft">{doc.about}</p>
         <p className="max-w-2xl text-sm text-ink-soft">{doc.contract}</p>
         <Block text={doc.curl} />
       </section>

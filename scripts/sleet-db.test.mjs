@@ -269,7 +269,9 @@ describe("sleet database", () => {
       assert.equal(stats.totals.unique, 1);
       assert.equal(stats.places.some((row) => row.city === "Lagos" && row.country === "NG"), true);
       const csv = await data.exportScans(user, window, placeCode.code.id);
-      assert.match(csv.csv, /^time,symbol,device,os,browser,language,outcome,closed,unique,city,region,country/);
+      assert.match(csv.csv, /^story,time,symbol,device,os,browser,language,outcome,closed,unique,city,region,country/);
+      assert.match(csv.csv, /Lagos, LA, Nigeria/);
+      assert.match(csv.csv, /The network did not send a place/);
       assert.equal(csv.csv.includes("fp-"), false);
       assert.match(csv.csv, /Lagos/);
       assert.match(csv.csv, /,NG/);

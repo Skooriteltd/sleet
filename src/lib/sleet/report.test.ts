@@ -68,6 +68,7 @@ describe("country and csv", () => {
   it("exports the agreed columns and nothing that identifies a person", () => {
     const csv = scanCsv([
       {
+        story: "Fri, 15 Mar, 12:00 GMT. Lyon, France. First visit, mobile, iOS, Safari, opened the destination.",
         time: "2026-03-15T12:00:00.000Z",
         symbol: "Harbor, spring",
         device: "mobile",
@@ -82,6 +83,7 @@ describe("country and csv", () => {
         country: "FR",
       },
       {
+        story: "A return visit.",
         time: "2026-03-15T12:01:00.000Z",
         symbol: "=cmd|a,b",
         device: "desktop",
@@ -96,7 +98,8 @@ describe("country and csv", () => {
         country: "DE",
       },
     ]);
-    assert.equal(csv.split("\n")[0], "time,symbol,device,os,browser,language,outcome,closed,unique,city,region,country");
+    assert.equal(csv.split("\n")[0], "story,time,symbol,device,os,browser,language,outcome,closed,unique,city,region,country");
+    assert.match(csv, /Lyon, France/);
     assert.match(csv, /"Harbor, spring"/);
     assert.match(csv, /"'=cmd\|a,b"/);
     assert.equal(csv.includes("fingerprint"), false);

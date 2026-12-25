@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Field, Input, Select, Textarea } from "@/components/ui";
@@ -130,6 +130,12 @@ export function Composer({ initial, kind }: { initial?: CodeRow; kind?: Kind }) 
   const [pending, setPending] = useState(false);
   const [short, setShort] = useState("");
   const [step, setStep] = useState<"content" | "ink" | "distribution">("content");
+  const branded = useRef(false);
+  useEffect(() => {
+    if (branded.current || initial || !settings.data?.brand) return;
+    branded.current = true;
+    setInput((current) => ({ ...current, design: { ...settings.data.brand!, margin: current.design.margin } }));
+  }, [initial, settings.data?.brand]);
 
   const slug = input.slug.trim() || draftSlug;
   const press = studioPress(settings.data);
@@ -221,7 +227,7 @@ export function Composer({ initial, kind }: { initial?: CodeRow; kind?: Kind }) 
           {(
             [
               ["content", "Content"],
-              ["ink", "Personalize"],
+              ["ink", "Brand"],
               ["distribution", "Distribution"],
             ] as const
           ).map(([id, label]) => (
@@ -275,8 +281,8 @@ export function Composer({ initial, kind }: { initial?: CodeRow; kind?: Kind }) 
 
         {step === "ink" ? (
           <section className="space-y-4">
-            <h2 className="font-display text-2xl">Personalize</h2>
-            <p className="text-sm text-muted">These choices are written into the SVG and PNG, not only the preview.</p>
+            <h2 className="font-display text-2xl">Brand</h2>
+            <p className="text-sm text-muted">Colors, shape, frame, and a center mark are written into the file. Every symbol can carry them.</p>
             <div className="flex flex-wrap gap-2">
               {PALETTES.map((palette) => (
                 <button

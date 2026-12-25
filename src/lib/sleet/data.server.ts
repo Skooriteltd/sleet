@@ -5,6 +5,7 @@ import { studioOpened, txtRecords } from "./domain.server";
 import { PLATFORM_HOSTS } from "./hosts.ts";
 import { platformAccess } from "./platform.server";
 import { campaignIssue, inheritStatus, stateMessage, type CampaignInput, type CampaignStatus } from "./campaign";
+import { scanStory } from "./brief";
 import { cleanRouteKey, countryCode, countryName, fillHours, mergeRules, scanCsv, type CountryStat, type CsvScan } from "./report";
 import { configuredRouteKeys } from "./rules";
 import { daysWindow, eachDay, previousWindow, windowBounds, type ReportWindow } from "./window";
@@ -16,7 +17,9 @@ import { isProductionRuntime, productionChecks, referrerPath, retentionDays, sig
 import { openSecret, sealedSecret, sealSecret } from "./seal";
 import { claimSuccessSlot } from "./slot";
 import {
+  colorsContrast,
   checkPassword,
+  defaultDesign,
   destinationLabel,
   effectiveStatus,
   hashPassword,
@@ -191,7 +194,7 @@ export async function getSettings(ownerId: string, actorId = ownerId) {
   await ensureSettings(ownerId);
   const sql = await getSql();
   const rows = await sql.query<Row>(
-    `select workspace_name, public_base, domain_host, domain_token, domain_status, domain_txt, domain_open, platform_host from studio_settings where user_id = $1`,
+    `select workspace_name, public_base, domain_host, domain_token, domain_status, domain_txt, domain_open, platform_host, digest, digest_daily, digest_weekday, brand from studio_settings where user_id = $1`,
     [ownerId],
   );
   const status = str(rows[0]?.domain_status);
@@ -204,6 +207,10 @@ export async function getSettings(ownerId: string, actorId = ownerId) {
     domainTxt: asTxtCheck(str(rows[0]?.domain_txt)),
     domainOpen: asOpenCheck(str(rows[0]?.domain_open)),
     appHost: deploymentHost(),
+    digest: str(rows[0]?.digest) === "weekly" ? "weekly" : "off",
+    digestDaily: str(rows[0]?.digest_daily) === "on" ? "on" : "off",
+    digestWeekday: weekdayOf(rows[0]?.digest_weekday),
+    brand: storedBrand(rows[0]?.brand),
     ...(await platformChoice(actorId, str(rows[0]?.platform_host))),
   };
 }
@@ -247,6 +254,154 @@ export async function saveSettings(userId: string, input: { workspaceName: strin
     base,
   ]);
   return { workspaceName: name, publicBase: base };
+}
+
+export async function saveDigest(userId: string, input: { daily: boolean; weekly: boolean; weekday: number }) {
+  await ensureSettings(userId);
+  const sql = await getSql();
+  const weekday = weekdayOf(input.weekday);
+  await sql.query(`update studio_settings set digest_daily = $2, digest = $3, digest_weekday = $4 where user_id = $1`, [
+    userId,
+    input.daily ? "on" : "off",
+    input.weekly ? "weekly" : "off",
+    weekday,
+  ]);
+  return { digestDaily: input.daily ? "on" : "off", digest: input.weekly ? "weekly" : "off", digestWeekday: weekday };
+}
+
+function storedBrand(value: unknown): Design | null {
+  let parsed = value;
+  if (typeof parsed === "string") {
+    try {
+      parsed = JSON.parse(parsed) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || Object.keys(parsed).length === 0) return null;
+  const design = sanitizeDesign(parsed as Partial<Design>);
+  if (!colorsContrast(design.fg, design.bg) || !colorsContrast(design.eye, design.bg)) return null;
+  return design;
+}
+
+function inkIsDefault(design: Design): boolean {
+  const base = defaultDesign();
+  return design.fg === base.fg && design.bg === base.bg && design.eye === base.eye
+    && design.modules === base.modules && design.eyes === base.eyes
+    && design.frame === base.frame && design.label === base.label && design.logo === "";
+}
+
+async function workspaceBrand(userId: string): Promise<Design | null> {
+  const sql = await getSql();
+  const rows = await sql.query<Row>(`select brand from studio_settings where user_id = $1`, [userId]);
+  return storedBrand(rows[0]?.brand);
+}
+
+async function withBrand(userId: string, input: CodeInput): Promise<CodeInput> {
+  if (!inkIsDefault(input.design)) return input;
+  const brand = await workspaceBrand(userId);
+  if (!brand) return input;
+  return { ...input, design: { ...brand, margin: input.design.margin } };
+}
+
+export async function saveBrand(userId: string, input: Partial<Design>) {
+  const design = sanitizeDesign({ ...input, margin: 4 });
+  if (!colorsContrast(design.fg, design.bg) || !colorsContrast(design.eye, design.bg)) {
+    return { error: "Those colors are too close." };
+  }
+  await ensureSettings(userId);
+  const sql = await getSql();
+  await sql.query(`update studio_settings set brand = $2::jsonb where user_id = $1`, [userId, JSON.stringify(design)]);
+  return { brand: design };
+}
+
+export async function applyBrand(userId: string) {
+  const brand = await workspaceBrand(userId);
+  if (!brand) return { error: "Set a brand first." };
+  const patch = {
+    fg: brand.fg,
+    bg: brand.bg,
+    eye: brand.eye,
+    frame: brand.frame,
+    label: brand.label,
+    modules: brand.modules,
+    eyes: brand.eyes,
+    logo: brand.logo,
+    logoShape: brand.logoShape,
+    ecc: brand.ecc,
+  };
+  const sql = await getSql();
+  const rows = await sql.query<Row>(
+    `update qr_codes set design = design || $2::jsonb, updated_at = now()
+     where user_id = $1 and status <> 'archived'
+     returning id`,
+    [userId, JSON.stringify(patch)],
+  );
+  return { updated: rows.length };
+}
+
+function weekdayOf(value: unknown): number {
+  const day = Number(value);
+  return day >= 1 && day <= 7 ? day : 1;
+}
+
+export async function claimDaily(userId: string, day: string): Promise<boolean> {
+  const sql = await getSql();
+  const rows = await sql.query<Row>(
+    `update studio_settings set daily_sent_on = $2::date
+     where user_id = $1 and digest_daily = 'on' and (daily_sent_on is null or daily_sent_on < $2::date)
+     returning user_id`,
+    [userId, day],
+  );
+  return rows.length > 0;
+}
+
+export async function releaseDaily(userId: string, day: string) {
+  const sql = await getSql();
+  await sql.query(`update studio_settings set daily_sent_on = null where user_id = $1 and daily_sent_on = $2::date`, [userId, day]);
+}
+
+export async function claimWeekly(userId: string, day: string, weekday: number): Promise<boolean> {
+  const sql = await getSql();
+  const rows = await sql.query<Row>(
+    `update studio_settings set digest_sent_on = $2::date
+     where user_id = $1 and digest = 'weekly' and digest_weekday = $3
+       and (digest_sent_on is null or digest_sent_on < $2::date)
+     returning user_id`,
+    [userId, day, weekday],
+  );
+  return rows.length > 0;
+}
+
+export async function releaseWeekly(userId: string, day: string) {
+  const sql = await getSql();
+  await sql.query(`update studio_settings set digest_sent_on = null where user_id = $1 and digest_sent_on = $2::date`, [userId, day]);
+}
+
+export async function dueDaily(day: string, limit = 20) {
+  return dueMail(`s.digest_daily = 'on' and (s.daily_sent_on is null or s.daily_sent_on < $1::date)`, day, null, limit);
+}
+
+export async function dueWeekly(day: string, weekday: number, limit = 20) {
+  return dueMail(`s.digest = 'weekly' and s.digest_weekday = $2 and (s.digest_sent_on is null or s.digest_sent_on < $1::date)`, day, weekday, limit);
+}
+
+async function dueMail(where: string, day: string, weekday: number | null, limit: number) {
+  const sql = await getSql();
+  const rows = await sql.query<Row>(
+    `select s.user_id, s.workspace_name, u.email
+     from studio_settings s
+     join "user" u on u.id = s.user_id
+     where u.email <> '' and ${where}
+     order by s.user_id
+     limit $${weekday == null ? 2 : 3}`,
+    weekday == null ? [day, limit] : [day, weekday, limit],
+  );
+  return rows.map((row) => ({
+    userId: str(row.user_id),
+    email: str(row.email).trim().toLowerCase(),
+    workspace: str(row.workspace_name) || "Studio",
+  }));
 }
 
 function deploymentHost(): string {
@@ -664,6 +819,7 @@ async function insertCode(userId: string, input: CodeInput, slug: string, passwo
 export async function createCodeForUser(userId: string, input: CodeInput): Promise<{ code: CodeRow } | { error: string }> {
   const problem = validateInput(input, "create");
   if (problem) return { error: problem };
+  const draft = await withBrand(userId, input);
   const campaign = await resolveCampaign(userId, input.campaignId);
   if ("error" in campaign) return campaign;
   const custom = input.slug.trim().toLowerCase();
@@ -678,7 +834,7 @@ export async function createCodeForUser(userId: string, input: CodeInput): Promi
   if (input.tracked && input.passwordAction === "set") passwordHash = await hashPassword(input.password.trim());
   if (custom) {
     try {
-      const code = await insertCode(userId, input, custom, passwordHash, campaign.id);
+      const code = await insertCode(userId, draft, custom, passwordHash, campaign.id);
       if (!code) return giveUp("Could not save the symbol.");
       return { code };
     } catch (error) {
@@ -690,7 +846,7 @@ export async function createCodeForUser(userId: string, input: CodeInput): Promi
   }
   for (let i = 0; i < 5; i += 1) {
     try {
-      const code = await insertCode(userId, input, randomSlug(), passwordHash, campaign.id);
+      const code = await insertCode(userId, draft, randomSlug(), passwordHash, campaign.id);
       if (!code) return giveUp("Could not save the symbol.");
       return { code };
     } catch (error) {
@@ -837,6 +993,23 @@ export type ScanRow = {
 };
 
 export type DayPoint = { day: string; scans: number; unique: number };
+
+function storyScan(row: Row) {
+  return {
+    id: str(row.id),
+    codeName: str(row.code_name),
+    scannedAt: iso(row.scanned_at) ?? "",
+    device: str(row.device),
+    os: str(row.os),
+    browser: str(row.browser),
+    isUnique: Boolean(row.is_unique),
+    outcome: str(row.outcome),
+    city: str(row.city),
+    region: str(row.region),
+    country: str(row.country),
+    routeKey: str(row.route_key),
+  };
+}
 
 function mapScan(row: Row): ScanRow {
   return {
@@ -1016,12 +1189,18 @@ async function scanRollup(userId: string, span: ReportWindow, scope: { codeId: s
 
 export async function codeStats(userId: string, codeId: string, span: ReportWindow = daysWindow(14)) {
   const code = await getCode(userId, codeId);
-  const { start, end } = windowBounds(span);
-  const [rollup, scans] = await Promise.all([
+  const sql = await getSql();
+  const [rollup, scans, drop] = await Promise.all([
     scanRollup(userId, span, { codeId, campaignId: "" }, code ? configuredRouteKeys(code) : []),
-    listScans(userId, codeId, { limit: 40, start, end }),
+    listScans(userId, codeId, { limit: 40, start: windowBounds(span).start, end: windowBounds(span).end }),
+    sql.query<Row>(
+      `select coalesce(t.distributed_qty, 0)::int as distributed
+       from qr_codes c left join touchpoints t on t.id = c.touchpoint_id
+       where c.user_id = $1 and c.id = $2`,
+      [userId, codeId],
+    ),
   ]);
-  return { ...rollup, scans: scans.scans, scansCursor: scans.nextCursor };
+  return { ...rollup, distributed: num(drop[0]?.distributed), scans: scans.scans, scansCursor: scans.nextCursor };
 }
 
 export type CampaignMemberStat = {
@@ -1038,7 +1217,7 @@ export async function campaignStats(userId: string, campaignId: string, span: Re
   if (!current) return null;
   const { start, end } = windowBounds(span);
   const sql = await getSql();
-  const [rollup, memberRows] = await Promise.all([
+  const [rollup, memberRows, drop, recentRows] = await Promise.all([
     scanRollup(
       userId,
       span,
@@ -1053,6 +1232,24 @@ export async function campaignStats(userId: string, campaignId: string, span: Re
        group by c.id`,
       [userId, campaignId, start, end],
     ),
+    sql.query<Row>(
+      `select coalesce(sum(t.distributed_qty), 0)::int as distributed
+       from touchpoints t
+       where t.user_id = $1 and t.id in (
+         select distinct touchpoint_id from qr_codes
+         where user_id = $1 and campaign_id = $2 and touchpoint_id is not null
+       )`,
+      [userId, campaignId],
+    ),
+    sql.query<Row>(
+      `select s.id, s.scanned_at, s.device, s.os, s.browser, s.is_unique, s.outcome,
+              s.city, s.region, s.country, s.route_key, c.name as code_name
+       from scans s join qr_codes c on c.id = s.code_id
+       where s.user_id = $1 and c.campaign_id = $2 and s.scanned_at >= $3 and s.scanned_at < $4
+       order by s.scanned_at desc
+       limit 12`,
+      [userId, campaignId, start, end],
+    ),
   ]);
   const counts = new Map(memberRows.map((row) => [str(row.id), { scans: num(row.scans), unique: num(row.uniques) }]));
   const members: CampaignMemberStat[] = current.codes
@@ -1065,7 +1262,14 @@ export async function campaignStats(userId: string, campaignId: string, span: Re
       unique: counts.get(code.id)?.unique ?? 0,
     }))
     .sort((a, b) => b.scans - a.scans || a.name.localeCompare(b.name));
-  return { ...rollup, name: current.campaign.name, status: current.campaign.status, members };
+  return {
+    ...rollup,
+    distributed: num(drop[0]?.distributed),
+    name: current.campaign.name,
+    status: current.campaign.status,
+    members,
+    recent: recentRows.map(storyScan),
+  };
 }
 
 function rollMedia(rows: Row[]) {
@@ -1135,6 +1339,7 @@ export async function overview(userId: string, span: ReportWindow = daysWindow(1
     ),
     sql.query<Row>(
       `select s.id, s.scanned_at, s.device, s.os, s.browser, s.outcome, s.is_unique,
+              s.city, s.region, s.country, s.route_key,
               c.name as code_name, c.slug, c.kind, c.gtin, c.gs1_lot, c.gs1_serial
        from scans s join qr_codes c on c.id = s.code_id
        where s.user_id = $1 order by s.scanned_at desc limit 12`,
@@ -1301,6 +1506,10 @@ export async function overview(userId: string, span: ReportWindow = daysWindow(1
       browser: str(r.browser),
       outcome: str(r.outcome),
       isUnique: Boolean(r.is_unique),
+      city: str(r.city),
+      region: str(r.region),
+      country: str(r.country),
+      routeKey: str(r.route_key),
       codeName: str(r.code_name),
       slug: str(r.slug),
       kind: str(r.kind),
@@ -2142,7 +2351,7 @@ export async function exportScans(userId: string, span: ReportWindow, codeId: st
   const sql = await getSql();
   const { start, end } = windowBounds(span);
   const rows = await sql.query<Row>(
-    `select s.scanned_at, c.name as symbol, s.device, s.os, s.browser, s.locale, s.outcome, s.country, s.region, s.city, s.is_unique,
+    `select s.scanned_at, c.name as symbol, s.device, s.os, s.browser, s.locale, s.outcome, s.country, s.region, s.city, s.is_unique, s.route_key,
             coalesce((select kind from scan_outcomes o where o.scan_id = s.id), '') as closed
      from scans s join qr_codes c on c.id = s.code_id
      where s.user_id = $1 and ($2 = '' or s.code_id = $2) and ($3 = '' or c.campaign_id = $3)
@@ -2151,20 +2360,36 @@ export async function exportScans(userId: string, span: ReportWindow, codeId: st
      limit 5000`,
     [userId, codeId ?? "", campaignId ?? "", start, end],
   );
-  const csv = scanCsv(rows.map((row): CsvScan => ({
-    time: iso(row.scanned_at) ?? "",
-    symbol: str(row.symbol),
-    device: str(row.device),
-    os: str(row.os),
-    browser: str(row.browser),
-    language: str(row.locale),
-    outcome: str(row.outcome),
-    closed: str(row.closed),
-    unique: row.is_unique ? "yes" : "no",
-    city: str(row.city),
-    region: str(row.region),
-    country: str(row.country),
-  })));
+  const csv = scanCsv(rows.map((row): CsvScan => {
+    const time = iso(row.scanned_at) ?? "";
+    const scan = {
+      scannedAt: time,
+      device: str(row.device),
+      os: str(row.os),
+      browser: str(row.browser),
+      isUnique: Boolean(row.is_unique),
+      outcome: str(row.outcome),
+      city: str(row.city),
+      region: str(row.region),
+      country: str(row.country),
+      routeKey: str(row.route_key),
+    };
+    return {
+      story: scanStory(scan).line,
+      time,
+      symbol: str(row.symbol),
+      device: scan.device,
+      os: scan.os,
+      browser: scan.browser,
+      language: str(row.locale),
+      outcome: scan.outcome,
+      closed: str(row.closed),
+      unique: scan.isUnique ? "yes" : "no",
+      city: scan.city,
+      region: scan.region,
+      country: scan.country,
+    };
+  }));
   return { csv, filename: "sleet-scans.csv", truncated: rows.length >= 5000, error: "" };
 }
 

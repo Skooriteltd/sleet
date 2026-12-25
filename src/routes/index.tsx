@@ -9,28 +9,28 @@ export const Route = createFileRoute("/")({ component: Home });
 
 const ROWS = [
   {
-    title: "Dynamic destinations",
-    body: "The symbol encodes a short link. Change the URL, the UTM tags, or the device split after the cartons are already in the warehouse.",
+    title: "The symbol, not the picture",
+    body: "A phone reads a QR code. What you manage is the symbol: a name, a destination, a life, and a record. When the ink itself has to carry the content — a Wi-Fi network, a contact, a line of text — Sleet says so before you print, because that file cannot be changed later.",
   },
   {
-    title: "Static when it must be",
-    body: "Wi-Fi, contacts, and plain text can be baked into the ink. They work with no network. They also cannot expire — Sleet will tell you that before you print.",
+    title: "One registry",
+    body: "Every symbol for a workspace lives in one place. Pause it, schedule it, cap it, expire it, archive it, or put it on a campaign. The print can stay on the pack. The registry decides whether it still opens.",
   },
   {
-    title: "Offline yield",
-    body: "Touchpoints are the physical placements: a window, a flap, a badge. Log each drop. Yield is unique scans divided by what you actually put into the world.",
+    title: "The destination can move",
+    body: "Change the page, the coupon, the video, or the store link after the cartons are in the warehouse. Split by device or by market. Set the next destination to take over at a time you choose. The ink does not change.",
   },
   {
-    title: "Scoped keys",
-    body: "A partner can read symbols, write them, or see scan detail. Summary analytics never include individual scans. Scan rows never store the raw IP. Device, language, and country stay for the retention window. A keyed hash stays so a return visit is not counted as a new person.",
+    title: "A record of the placement",
+    body: "A scan keeps the time, the device, and whether that visitor has been seen on this symbol before. A city is stored when the network provides one. Hour, medium, and campaign totals say whether the placement worked. This is not a profile of the person, and the network address is not kept.",
   },
   {
-    title: "Rules that survive the print run",
-    body: "Expiry, a scan cap, a start time, and a password all live on the short link. Ghost scans after expiry stay in the ledger so you can see leftover prints.",
+    title: "The operation calls it",
+    body: "Scoped keys, idempotent creates, and signed webhooks. A packaging line, a store system, or a campaign tool can mint symbols and read the record without someone pasting codes. The contract is GET /api/v1.",
   },
   {
-    title: "One symbol for the pack",
-    body: "A GS1-shaped link carries the GTIN, and optionally a lot and a serial. The same print can open the product page, the instructions, or a passport, and a scan in France can land somewhere else than one in Germany. The country is stored as a two-letter code.",
+    title: "The shared layer",
+    body: "A pack, a poster, a menu, a badge, and a nameplate are different jobs. They share the symbol, the route, and the record. Industry work sits on that layer. Sleet is not a separate generator for each trade.",
   },
 ];
 
@@ -50,10 +50,10 @@ function Home() {
       </header>
       <section className="mx-auto grid max-w-6xl items-end gap-10 px-5 pb-8 pt-6 md:grid-cols-12 md:px-10 md:pt-14">
         <div className="md:col-span-7">
-          <p className="font-mono text-xs tracking-widest text-signal">API-FIRST QR STUDIO</p>
-          <h1 className="mt-4 font-display text-4xl leading-tight text-ink sm:text-5xl md:text-7xl">Print it once. Change it forever.</h1>
+          <p className="font-mono text-xs tracking-widest text-signal">SYMBOL MANAGEMENT & INTELLIGENCE</p>
+          <h1 className="mt-4 font-display text-4xl leading-tight text-ink sm:text-5xl md:text-6xl">Infrastructure for the symbol that leaves the building.</h1>
           <p className="mt-6 max-w-xl text-lg text-ink-soft">
-            Sleet is the ledger for codes that live on paper, packaging, and places. Dynamic links, scan analytics, expiry, and offline yield — with an API your stack can call directly.
+            Sleet is the registry, the routing, and the record for connected packaging, print, and places. One system for the symbol, instead of a pile of codes that go stale the week after they are printed.
           </p>
           <div className="mt-8 flex flex-wrap gap-3">
             <StudioCta />
@@ -81,9 +81,9 @@ function Home() {
         </dl>
       </section>
       <section id="api" className="mx-auto max-w-6xl px-5 py-8 md:px-10">
-        <h2 className="font-display text-4xl">The same objects, over HTTP</h2>
+        <h2 className="font-display text-4xl">The registry, over HTTP</h2>
         <p className="mt-3 max-w-2xl text-ink-soft">
-          Keys look like <span className="font-mono text-sm">slt_live_…</span>. Scopes are explicit. A write key can mint symbols; a summary key cannot read individual scans.
+          The same objects the studio manages. Keys look like <span className="font-mono text-sm">slt_live_…</span>. A write key can mint symbols. A summary key cannot read an individual scan.
         </p>
         <pre className="mt-6 overflow-x-auto rounded-md bg-ink p-5 font-mono text-sm text-paper">{`curl $ORIGIN/api/v1/codes \\
   -H "Authorization: Bearer slt_live_…" \\

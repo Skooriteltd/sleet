@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Button, Input } from "@/components/ui";
 import { downloadScans } from "@/lib/sleet/fns";
 import type { CountryStat, PlaceStat, RuleStat } from "@/lib/sleet/report";
+import { scanStory, type ScanFacts } from "@/lib/sleet/brief";
 import { routeAddress } from "@/lib/sleet/rules";
 import type { CodeRow } from "@/lib/sleet/model";
 import { reportWindow, windowLabel, type ReportWindow } from "@/lib/sleet/window";
@@ -221,6 +222,16 @@ export function MediumTable({ rows }: { rows: { medium: string; label: string; s
       </tbody>
     </table>
     </div>
+  );
+}
+
+export function ScanLine({ scan, title }: { scan: ScanFacts; title?: string }) {
+  const story = scanStory(scan);
+  return (
+    <li className="border-t border-line px-4 py-3">
+      {title ? <p className="font-medium">{title}</p> : null}
+      <p className="text-sm text-ink-soft">{story.line}</p>
+    </li>
   );
 }
 

@@ -26,8 +26,12 @@ export function accountLetter(kind: MailKind, url: string): { subject: string; t
 }
 
 export async function sendAccountMail(input: { to: string; kind: MailKind; url: string }): Promise<void> {
-  if (!mailReady(process.env)) throw new Error("Mail is not configured.");
   const letter = accountLetter(input.kind, input.url);
+  await sendTextMail(input.to, letter);
+}
+
+export async function sendTextMail(to: string, letter: { subject: string; text: string }): Promise<void> {
+  if (!mailReady(process.env)) throw new Error("Mail is not configured.");
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: {
@@ -36,7 +40,7 @@ export async function sendAccountMail(input: { to: string; kind: MailKind; url: 
     },
     body: JSON.stringify({
       from: process.env.SLEET_MAIL_FROM,
-      to: [input.to],
+      to: [to],
       subject: letter.subject,
       text: letter.text,
     }),

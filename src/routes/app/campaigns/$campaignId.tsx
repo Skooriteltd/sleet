@@ -1,8 +1,8 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { ScanChart } from "@/components/studio/chart";
-import { CountryList, ExportScans, HourStrip, PlaceList, WindowBar, windowLabel } from "@/components/studio/report";
+import { ReadingBoard } from "@/components/studio/reading";
+import { ExportScans, ScanLine, WindowBar, windowLabel } from "@/components/studio/report";
 import { Button, Field, Input, Pill, Textarea } from "@/components/ui";
 import { RedirectToSignIn } from "@/lib/auth/gates";
 import { fetchCampaign, fetchCampaignAnalytics, removeCampaign, saveCampaign } from "@/lib/sleet/fns";
@@ -121,16 +121,23 @@ function CampaignPage() {
         </div>
         {analytics.data ? (
           <>
-            <dl className="grid gap-3 sm:grid-cols-4">
-              <Metric label="Scans" value={String(analytics.data.totals.scans)} hint={`${analytics.data.totals.previous} in the previous window`} />
-              <Metric label="Unique users" value={String(analytics.data.totals.unique)} hint="One device and network on this code. Not a named person." />
-              <Metric label="Closed" value={String(analytics.data.totals.closed)} />
-              <Metric label="Members" value={String(analytics.data.members.length)} />
-            </dl>
-            <ScanChart data={analytics.data.series} />
-            <HourStrip rows={analytics.data.hours} />
-            <PlaceList rows={analytics.data.places} unplaced={analytics.data.unplaced} />
-            <CountryList rows={analytics.data.countries} total={analytics.data.totals.scans} />
+            <ReadingBoard
+              scans={analytics.data.totals.scans}
+              unique={analytics.data.totals.unique}
+              closed={analytics.data.closed}
+              distributed={analytics.data.distributed}
+              series={analytics.data.series}
+              hours={analytics.data.hours}
+              places={analytics.data.places}
+              unplaced={analytics.data.unplaced}
+              devices={analytics.data.devices}
+            />
+            <ul>
+              {analytics.data.recent.length === 0 ? <li className="text-sm text-muted">No scans in this window.</li> : null}
+              {analytics.data.recent.map((scan) => (
+                <ScanLine key={scan.id} title={scan.codeName} scan={scan} />
+              ))}
+            </ul>
           </>
         ) : (
           <p className="text-sm text-muted">{analytics.isLoading ? "Loading the window…" : "No report."}</p>

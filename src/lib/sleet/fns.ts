@@ -42,6 +42,9 @@ import {
   revokeKey,
   revokeShare,
   saveSettings,
+  saveDigest,
+  saveBrand,
+  applyBrand,
   seedSample,
   eraseWorkspace,
   studioReadiness,
@@ -400,6 +403,33 @@ export const updateSettings = createServerFn({ method: "POST" })
     const access = await owner(context.userId);
     if ("error" in access && access.error) return { error: access.error };
     return saveSettings(access.ownerId, data);
+  });
+
+export const saveSummaryMail = createServerFn({ method: "POST" })
+  .validator((input: { daily: boolean; weekly: boolean; weekday: number }) => ({
+    daily: input.daily === true,
+    weekly: input.weekly === true,
+    weekday: input.weekday >= 1 && input.weekday <= 7 ? input.weekday : 1,
+  }))
+  .middleware([authMiddleware])
+  .handler(async ({ context, data }) => {
+    const access = await owner(context.userId);
+    if ("error" in access && access.error) return { error: access.error };
+    return saveDigest(access.ownerId, data);
+  });
+
+export const saveWorkspaceBrand = createServerFn({ method: "POST" })
+  .validator((input: { design: Parameters<typeof saveBrand>[1]; apply: boolean }) => input)
+  .middleware([authMiddleware])
+  .handler(async ({ context, data }) => {
+    const access = await owner(context.userId);
+    if ("error" in access && access.error) return { error: access.error };
+    const saved = await saveBrand(access.ownerId, data.design);
+    if ("error" in saved) return saved;
+    if (!data.apply) return saved;
+    const applied = await applyBrand(access.ownerId);
+    if ("error" in applied) return applied;
+    return { ...saved, updated: applied.updated };
   });
 
 export const fetchKeys = createServerFn({ method: "GET" })

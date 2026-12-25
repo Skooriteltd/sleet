@@ -28,6 +28,7 @@ export type PlaceStat = {
 };
 
 export type CsvScan = {
+  story: string;
   time: string;
   symbol: string;
   device: string;
@@ -105,13 +106,13 @@ export function mergeRules(configured: string[], counts: { key: string; scans: n
   }));
 }
 
-const CSV_HEADER = "time,symbol,device,os,browser,language,outcome,closed,unique,city,region,country";
+const CSV_HEADER = "story,time,symbol,device,os,browser,language,outcome,closed,unique,city,region,country";
 
 export function scanCsv(rows: CsvScan[]): string {
   const lines = [CSV_HEADER];
   for (const row of rows) {
     lines.push(
-      [row.time, row.symbol, row.device, row.os, row.browser, row.language, row.outcome, row.closed, row.unique, row.city, row.region, row.country]
+      [row.story, row.time, row.symbol, row.device, row.os, row.browser, row.language, row.outcome, row.closed, row.unique, row.city, row.region, row.country]
         .map((value) => csvCell(value))
         .join(","),
     );
