@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AppRouteRouteImport } from './routes/app/route'
+import { Route as DevelopersRouteImport } from './routes/developers'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as MakeRouteImport } from './routes/make'
 import { Route as ScanRouteImport } from './routes/scan'
@@ -19,6 +20,10 @@ import { Route as AppIndexRouteImport } from './routes/app/index'
 import { Route as AppDevelopersRouteImport } from './routes/app/developers'
 import { Route as AppPlatformRouteImport } from './routes/app/platform'
 import { Route as AppWebhooksRouteImport } from './routes/app/webhooks'
+import { Route as CodesIndexRouteImport } from './routes/codes/index'
+import { Route as CodesKindRouteImport } from './routes/codes/$kind'
+import { Route as MarketsIndexRouteImport } from './routes/markets/index'
+import { Route as MarketsSectorRouteImport } from './routes/markets/$sector'
 import { Route as RSlugRouteImport } from './routes/r/$slug'
 import { Route as ShareTokenRouteImport } from './routes/share/$token'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
@@ -42,6 +47,11 @@ const IndexRoute = IndexRouteImport.update({
 const AppRouteRoute = AppRouteRouteImport.update({
   id: '/app',
   path: '/app',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DevelopersRoute = DevelopersRouteImport.update({
+  id: '/developers',
+  path: '/developers',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LoginRoute = LoginRouteImport.update({
@@ -83,6 +93,26 @@ const AppWebhooksRoute = AppWebhooksRouteImport.update({
   id: '/webhooks',
   path: '/webhooks',
   getParentRoute: () => AppRouteRoute,
+} as any)
+const CodesIndexRoute = CodesIndexRouteImport.update({
+  id: '/codes/',
+  path: '/codes/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CodesKindRoute = CodesKindRouteImport.update({
+  id: '/codes/$kind',
+  path: '/codes/$kind',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const MarketsIndexRoute = MarketsIndexRouteImport.update({
+  id: '/markets/',
+  path: '/markets/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const MarketsSectorRoute = MarketsSectorRouteImport.update({
+  id: '/markets/$sector',
+  path: '/markets/$sector',
+  getParentRoute: () => rootRouteImport,
 } as any)
 const RSlugRoute = RSlugRouteImport.update({
   id: '/r/$slug',
@@ -159,6 +189,7 @@ const AppTouchpointsTouchpointIdRoute =
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/app': typeof AppRouteRouteWithChildren
+  '/developers': typeof DevelopersRoute
   '/login': typeof LoginRoute
   '/make': typeof MakeRoute
   '/scan': typeof ScanRoute
@@ -166,9 +197,13 @@ export interface FileRoutesByFullPath {
   '/app/developers': typeof AppDevelopersRoute
   '/app/platform': typeof AppPlatformRoute
   '/app/webhooks': typeof AppWebhooksRoute
+  '/codes/$kind': typeof CodesKindRoute
+  '/markets/$sector': typeof MarketsSectorRoute
   '/r/$slug': typeof RSlugRoute
   '/share/$token': typeof ShareTokenRoute
   '/app/': typeof AppIndexRoute
+  '/codes/': typeof CodesIndexRoute
+  '/markets/': typeof MarketsIndexRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/cron/webhooks': typeof ApiCronWebhooksRoute
   '/api/sleet/host': typeof ApiSleetHostRoute
@@ -184,6 +219,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/developers': typeof DevelopersRoute
   '/login': typeof LoginRoute
   '/make': typeof MakeRoute
   '/scan': typeof ScanRoute
@@ -191,9 +227,13 @@ export interface FileRoutesByTo {
   '/app/developers': typeof AppDevelopersRoute
   '/app/platform': typeof AppPlatformRoute
   '/app/webhooks': typeof AppWebhooksRoute
+  '/codes/$kind': typeof CodesKindRoute
+  '/markets/$sector': typeof MarketsSectorRoute
   '/r/$slug': typeof RSlugRoute
   '/share/$token': typeof ShareTokenRoute
   '/app': typeof AppIndexRoute
+  '/codes': typeof CodesIndexRoute
+  '/markets': typeof MarketsIndexRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/cron/webhooks': typeof ApiCronWebhooksRoute
   '/api/sleet/host': typeof ApiSleetHostRoute
@@ -211,6 +251,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/app': typeof AppRouteRouteWithChildren
+  '/developers': typeof DevelopersRoute
   '/login': typeof LoginRoute
   '/make': typeof MakeRoute
   '/scan': typeof ScanRoute
@@ -218,9 +259,13 @@ export interface FileRoutesById {
   '/app/developers': typeof AppDevelopersRoute
   '/app/platform': typeof AppPlatformRoute
   '/app/webhooks': typeof AppWebhooksRoute
+  '/codes/$kind': typeof CodesKindRoute
+  '/markets/$sector': typeof MarketsSectorRoute
   '/r/$slug': typeof RSlugRoute
   '/share/$token': typeof ShareTokenRoute
   '/app/': typeof AppIndexRoute
+  '/codes/': typeof CodesIndexRoute
+  '/markets/': typeof MarketsIndexRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/cron/webhooks': typeof ApiCronWebhooksRoute
   '/api/sleet/host': typeof ApiSleetHostRoute
@@ -239,6 +284,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/app'
+    | '/developers'
     | '/login'
     | '/make'
     | '/scan'
@@ -246,9 +292,13 @@ export interface FileRouteTypes {
     | '/app/developers'
     | '/app/platform'
     | '/app/webhooks'
+    | '/codes/$kind'
+    | '/markets/$sector'
     | '/r/$slug'
     | '/share/$token'
     | '/app/'
+    | '/codes/'
+    | '/markets/'
     | '/api/auth/$'
     | '/api/cron/webhooks'
     | '/api/sleet/host'
@@ -264,6 +314,7 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/developers'
     | '/login'
     | '/make'
     | '/scan'
@@ -271,9 +322,13 @@ export interface FileRouteTypes {
     | '/app/developers'
     | '/app/platform'
     | '/app/webhooks'
+    | '/codes/$kind'
+    | '/markets/$sector'
     | '/r/$slug'
     | '/share/$token'
     | '/app'
+    | '/codes'
+    | '/markets'
     | '/api/auth/$'
     | '/api/cron/webhooks'
     | '/api/sleet/host'
@@ -290,6 +345,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/app'
+    | '/developers'
     | '/login'
     | '/make'
     | '/scan'
@@ -297,9 +353,13 @@ export interface FileRouteTypes {
     | '/app/developers'
     | '/app/platform'
     | '/app/webhooks'
+    | '/codes/$kind'
+    | '/markets/$sector'
     | '/r/$slug'
     | '/share/$token'
     | '/app/'
+    | '/codes/'
+    | '/markets/'
     | '/api/auth/$'
     | '/api/cron/webhooks'
     | '/api/sleet/host'
@@ -317,12 +377,17 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AppRouteRoute: typeof AppRouteRouteWithChildren
+  DevelopersRoute: typeof DevelopersRoute
   LoginRoute: typeof LoginRoute
   MakeRoute: typeof MakeRoute
   ScanRoute: typeof ScanRoute
   R01SplatRoute: typeof R01SplatRoute
+  CodesKindRoute: typeof CodesKindRoute
+  MarketsSectorRoute: typeof MarketsSectorRoute
   RSlugRoute: typeof RSlugRoute
   ShareTokenRoute: typeof ShareTokenRoute
+  CodesIndexRoute: typeof CodesIndexRoute
+  MarketsIndexRoute: typeof MarketsIndexRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
   ApiCronWebhooksRoute: typeof ApiCronWebhooksRoute
   ApiSleetHostRoute: typeof ApiSleetHostRoute
@@ -344,6 +409,13 @@ declare module '@tanstack/react-router' {
       path: '/app'
       fullPath: '/app'
       preLoaderRoute: typeof AppRouteRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/developers': {
+      id: '/developers'
+      path: '/developers'
+      fullPath: '/developers'
+      preLoaderRoute: typeof DevelopersRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/login': {
@@ -401,6 +473,34 @@ declare module '@tanstack/react-router' {
       fullPath: '/app/webhooks'
       preLoaderRoute: typeof AppWebhooksRouteImport
       parentRoute: typeof AppRouteRoute
+    }
+    '/codes/': {
+      id: '/codes/'
+      path: '/codes'
+      fullPath: '/codes/'
+      preLoaderRoute: typeof CodesIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/codes/$kind': {
+      id: '/codes/$kind'
+      path: '/codes/$kind'
+      fullPath: '/codes/$kind'
+      preLoaderRoute: typeof CodesKindRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/markets/': {
+      id: '/markets/'
+      path: '/markets'
+      fullPath: '/markets/'
+      preLoaderRoute: typeof MarketsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/markets/$sector': {
+      id: '/markets/$sector'
+      path: '/markets/$sector'
+      fullPath: '/markets/$sector'
+      preLoaderRoute: typeof MarketsSectorRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/r/$slug': {
       id: '/r/$slug'
@@ -538,12 +638,17 @@ const AppRouteRouteWithChildren = AppRouteRoute._addFileChildren(
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AppRouteRoute: AppRouteRouteWithChildren,
+  DevelopersRoute: DevelopersRoute,
   LoginRoute: LoginRoute,
   MakeRoute: MakeRoute,
   ScanRoute: ScanRoute,
   R01SplatRoute: R01SplatRoute,
+  CodesKindRoute: CodesKindRoute,
+  MarketsSectorRoute: MarketsSectorRoute,
   RSlugRoute: RSlugRoute,
   ShareTokenRoute: ShareTokenRoute,
+  CodesIndexRoute: CodesIndexRoute,
+  MarketsIndexRoute: MarketsIndexRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
   ApiCronWebhooksRoute: ApiCronWebhooksRoute,
   ApiSleetHostRoute: ApiSleetHostRoute,

@@ -55,22 +55,19 @@ export function QrSheet({
           dangerouslySetInnerHTML={{ __html: svg }}
         />
       </div>
-      <div className="flex gap-2 border-t border-line p-3">
-        <Button
-          tone="ghost"
-          className="flex-1"
-          disabled={!downloads || !svg}
-          onClick={() => downloadText(`${filename}.svg`, svg, "image/svg+xml")}
-        >
-          SVG
-        </Button>
-        <Button tone="ghost" className="flex-1" disabled={!downloads || !svg} onClick={() => void downloadPng(svg, filename)}>
-          PNG
-        </Button>
-        <Button tone="ghost" className="flex-1" disabled={!downloads || !svg} onClick={() => downloadPdf(svg, filename)}>
-          PDF
-        </Button>
-      </div>
+      {downloads ? (
+        <div className="flex gap-2 border-t border-line p-3">
+          <Button tone="ghost" className="flex-1" disabled={!svg} onClick={() => downloadText(`${filename}.svg`, svg, "image/svg+xml")}>
+            SVG
+          </Button>
+          <Button tone="ghost" className="flex-1" disabled={!svg} onClick={() => void downloadPng(svg, filename)}>
+            PNG
+          </Button>
+          <Button tone="ghost" className="flex-1" disabled={!svg} onClick={() => downloadPdf(svg, filename)}>
+            PDF
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }

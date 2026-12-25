@@ -11,7 +11,7 @@ export const Route = createRootRoute({
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
       { title: "Sleet" },
-      { name: "description", content: "Symbol management and intelligence for packaging, print, and places." },
+      { name: "description", content: "Symbol management and intelligence for packaging, retail, hospitality, events, and service." },
       { name: "theme-color", content: "#121714" },
     ],
     links: [

@@ -1,12 +1,18 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 import { Composer } from "@/components/studio/composer";
-import { KIND_DETAIL, KIND_GROUPS, KIND_LABEL, type Kind } from "@/lib/sleet/model";
+import { KIND_DETAIL, KIND_GROUPS, KIND_LABEL, isKind, type Kind } from "@/lib/sleet/model";
 
-export const Route = createFileRoute("/app/codes/new")({ component: NewCode });
+export const Route = createFileRoute("/app/codes/new")({
+  validateSearch: (search: Record<string, unknown>): { kind?: Kind } => ({
+    kind: typeof search.kind === "string" && isKind(search.kind) ? search.kind : undefined,
+  }),
+  component: NewCode,
+});
 
 function NewCode() {
-  const [kind, setKind] = useState<Kind | null>(null);
+  const initial = Route.useSearch().kind ?? null;
+  const [kind, setKind] = useState<Kind | null>(initial);
   if (!kind) {
     return (
       <div className="space-y-6">
